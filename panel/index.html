@@ -1899,10 +1899,13 @@
 
   .pop-empty {
     height: 120px;
+    padding: 0 14px;
     display: flex;
     align-items: center;
     justify-content: center;
+    text-align: center;
     font-size: 12px;
+    line-height: 1.45;
     color: var(--sw-muted-fg);
   }
 
@@ -2563,7 +2566,8 @@
       popSynced: (engines, models) => `✓ Synced from Orca · ${engines} ${engines === 1 ? 'engine' : 'engines'}, ${models} models`,
       popSyncFailed: (msg) => `Sync failed: ${msg}`,
       popRailAria: 'Switch installed engine',
-      popLoadFailed: (err) => `Load failed: ${err}`,
+      popEngineUnavailable: (name) => `${name} is unavailable or not configured`,
+      popEngineNoModels: (name) => `No models available for ${name}`,
       popNoModels: 'No matching models',
       partialFallbackTitle: 'Partial data fallback',
       syncedNotice: (n) => `Synced ${n} ${n === 1 ? 'bot' : 'bots'} & live quotas`,
@@ -2715,7 +2719,8 @@
       popSynced: (engines, models) => `✓ 已从 Orca 同步目录 · ${engines} 个引擎 ${models} 款模型`,
       popSyncFailed: (msg) => `同步失败：${msg}`,
       popRailAria: '切换已集成引擎',
-      popLoadFailed: (err) => `加载失败：${err}`,
+      popEngineUnavailable: (name) => `${name} 暂不可用或未完成配置`,
+      popEngineNoModels: (name) => `${name} 暂无可用模型`,
       popNoModels: '未找到匹配模型',
       partialFallbackTitle: '部分数据读取降级',
       syncedNotice: (n) => `已同步 ${n} 个 Bot 线上状态与用量`,
@@ -2923,7 +2928,8 @@
   let successNotice = '';
   let successNoticeWarn = false;
   let noticeTimer = null;
-  let feedbackBanner = null; // { isError: boolean, title: string, detail: string }
+  let feedbackBanner = null; // { isError: boolean, title: string, detail: string, warningKey?: string }
+  let dismissedWarningKey = '';
 
   const popoverState = {
     open: false,
@@ -3081,6 +3087,7 @@
         keywords: known ? known.keywords : `${eng.id} ${cleanName}`.toLowerCase(),
         pinnedTab: known ? known.pinnedTab : Boolean(eng.isDefault),
         models,
+        unavailable: Boolean(eng.unavailable || eng.error),
         error: eng.error || ''
       };
     });
@@ -3319,12 +3326,15 @@
     }, 4200);
   }
 
-  function showFeedback(isError, title, detail) {
-    feedbackBanner = { isError, title, detail };
+  function showFeedback(isError, title, detail, warningKey = '') {
+    feedbackBanner = { isError, title, detail, warningKey };
     renderFeedbackBanner();
   }
 
-  function clearFeedback() {
+  function clearFeedback(rememberDismiss = false) {
+    if (rememberDismiss && feedbackBanner && feedbackBanner.warningKey) {
+      dismissedWarningKey = feedbackBanner.warningKey;
+    }
     feedbackBanner = null;
     renderFeedbackBanner();
   }
@@ -3344,7 +3354,7 @@
       </div>
       <button type="button" class="feedback-close" id="feedbackCloseBtn" aria-label="${escapeHtml(L().closeNoticeAria)}">✕</button>
     `;
-    el.querySelector('#feedbackCloseBtn').onclick = () => clearFeedback();
+    el.querySelector('#feedbackCloseBtn').onclick = () => clearFeedback(true);
   }
 
   /* ========= 悬浮 Tooltip & 延迟缓冲 Bot 速览卡管理 ========= */
@@ -4155,7 +4165,12 @@
 
       if (items.length === 0) {
         const activeEng = findEngine(popoverState.activeAgent);
-        const msg = activeEng && activeEng.error ? curT.popLoadFailed(activeEng.error) : curT.popNoModels;
+        let msg = curT.popNoModels;
+        if (!q && activeEng) {
+          msg = (activeEng.unavailable || activeEng.error)
+            ? curT.popEngineUnavailable(activeEng.name)
+            : curT.popEngineNoModels(activeEng.name);
+        }
         list.innerHTML = `<div class="pop-empty">${escapeHtml(msg)}</div>`;
       } else {
         items.forEach(({ agent, model, crossSearch }) => {
@@ -5084,9 +5099,10 @@
       if (!validNames.has(name)) selectedBots.delete(name);
     });
 
-    // Ensure batchDraft points to an existing default engine/model in catalog
-    if (engineCatalog.length > 0 && !findEngine(batchDraft.agent)) {
-      const firstEng = engineCatalog[0];
+    // Ensure batchDraft points to an existing available engine/model in catalog
+    const curBatchEng = findEngine(batchDraft.agent);
+    if (engineCatalog.length > 0 && (!curBatchEng || curBatchEng.models.length === 0)) {
+      const firstEng = engineCatalog.find((e) => e.models.length > 0) || engineCatalog[0];
       const firstModel = firstEng.models.find((m) => m.isDefault) || firstEng.models[0];
       batchDraft = {
         agent: firstEng.id,
@@ -5097,8 +5113,19 @@
       };
     }
 
-    if (Array.isArray(state.warnings) && state.warnings.length > 0 && !feedbackBanner) {
-      showFeedback(false, L().partialFallbackTitle, state.warnings.join(L().listSep));
+    const stateWarnings = Array.isArray(state.warnings)
+      ? state.warnings.filter((w) => typeof w === 'string' && w.trim())
+      : [];
+    if (stateWarnings.length === 0) {
+      dismissedWarningKey = '';
+      if (feedbackBanner && feedbackBanner.warningKey) {
+        clearFeedback(false);
+      }
+    } else {
+      const warningKey = stateWarnings.join('\n');
+      if (warningKey !== dismissedWarningKey && !feedbackBanner) {
+        showFeedback(false, L().partialFallbackTitle, stateWarnings.join(L().listSep), warningKey);
+      }
     }
 
     isLoading = false;

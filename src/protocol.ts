@@ -62,6 +62,7 @@ export type EngineCatalogEntry = {
   name: string
   isDefault: boolean
   models: ModelCatalogEntry[]
+  unavailable?: boolean
   error?: string
 }
 

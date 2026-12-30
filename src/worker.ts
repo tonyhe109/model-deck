@@ -75,10 +75,16 @@ function extractPresetQuery(args: unknown): string {
 
 export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): void {
   let cachedEngines: EngineCatalogEntry[] | null = null
-  let cachedCatalogWarnings: string[] = []
   let cachedUsage: Record<string, EngineUsage> | null = null
-  let cachedUsageWarnings: string[] = []
   let cachedFrameLocale: string | null = null
+
+  function logDegradedEngines(engines: readonly EngineCatalogEntry[]): void {
+    for (const eng of engines) {
+      if (eng.error) {
+        orca.log(`Catalog silently degraded for ${eng.id}: ${eng.error}`)
+      }
+    }
+  }
 
   async function resolveCurrentLocale(frameLocaleInput?: string | null): Promise<{
     resolved: ResolvedLocale
@@ -148,13 +154,12 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       backend.listUsage(locale)
     ])
     cachedEngines = catalogRes.engines
-    cachedCatalogWarnings = catalogRes.warnings
     cachedUsage = usageRes.usage
-    cachedUsageWarnings = usageRes.warnings
+    logDegradedEngines(catalogRes.engines)
     return {
       engines: catalogRes.engines,
       usage: usageRes.usage,
-      warnings: [...catalogRes.warnings, ...usageRes.warnings],
+      warnings: [],
       refreshedAt: Date.now()
     }
   }
@@ -195,17 +200,16 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
 
     if (catalogBundle) {
       cachedEngines = catalogBundle.engines
-      cachedCatalogWarnings = catalogBundle.warnings
+      logDegradedEngines(catalogBundle.engines)
     }
     cachedUsage = usageRes.usage
-    cachedUsageWarnings = usageRes.warnings
 
     const state: SwitcherState = {
       bots: botsRes.bots,
       engines: cachedEngines ?? [],
       usage: cachedUsage ?? {},
       presets,
-      warnings: [...botsRes.warnings, ...cachedCatalogWarnings, ...cachedUsageWarnings],
+      warnings: [...botsRes.warnings],
       locale,
       localeSource: resolved.source,
       orcaUiLanguage,

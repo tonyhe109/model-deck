@@ -48,6 +48,16 @@ export interface OrcaBackend {
   readOrcaUiLanguage?(): Promise<string | null>
 }
 
+export type OrcaJsonRunner = (
+  args: readonly string[],
+  timeoutMs?: number,
+  locale?: UiLocale
+) => Promise<unknown>
+
+export type CreateOrcaBackendOptions = {
+  runJson?: OrcaJsonRunner
+}
+
 type ExecResult = { stdout: string; stderr: string }
 
 function execFileAsync(
@@ -710,7 +720,9 @@ export function buildBotSetArgs(
   return args
 }
 
-export function createOrcaBackend(): OrcaBackend {
+export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBackend {
+  const execOrcaJson: OrcaJsonRunner = options?.runJson ?? runOrcaJson
+
   return {
     async readOrcaUiLanguage() {
       return readOrcaUiLanguageFromDb()
@@ -719,7 +731,7 @@ export function createOrcaBackend(): OrcaBackend {
     async listBots(locale: UiLocale = 'en') {
       const warnings: string[] = []
       const [cliResult, dbLaunches] = await Promise.all([
-        runOrcaJson(['bot', 'list', '--json'], 15000, locale),
+        execOrcaJson(['bot', 'list', '--json'], 15000, locale),
         readProfileBotLaunchesFromDb(resolveActiveProfileDbPath(), locale)
       ])
       if (dbLaunches.warning) warnings.push(dbLaunches.warning)
@@ -787,10 +799,6 @@ export function createOrcaBackend(): OrcaBackend {
         )
       ])
 
-      if (tokensRes.warnings.length > 0) {
-        warnings.push(...tokensRes.warnings)
-      }
-
       const bots: BotInfo[] = botsPartial.map((partial) => ({
         ...partial,
         todayTokens: tokensRes.byBotId.get(partial.id) ?? createEmptyBotTodayTokens('unavailable')
@@ -800,9 +808,7 @@ export function createOrcaBackend(): OrcaBackend {
     },
 
     async listCatalog(locale: UiLocale = 'en') {
-      const s = getWorkerStrings(locale)
-      const warnings: string[] = []
-      const installedRes = await runOrcaJson(['agent', 'installed', '--json'], 15000, locale)
+      const installedRes = await execOrcaJson(['agent', 'installed', '--json'], 15000, locale)
       const rawAgents =
         isRecord(installedRes) && Array.isArray(installedRes.agents) ? installedRes.agents : []
 
@@ -816,21 +822,28 @@ export function createOrcaBackend(): OrcaBackend {
 
       const settled = await Promise.allSettled(
         installedAgents.map(async (agent) => {
-          const modelsRes = await runOrcaJson(
+          const modelsRes = await execOrcaJson(
             ['agent', 'models', '--agent', agent.id, '--json'],
-            25000,
+            15000,
             locale
           )
           const rawModels = isRecord(modelsRes) ? modelsRes.models : []
-          return {
+          const models = normalizeModelCatalog(rawModels)
+          const isUnavailable =
+            Boolean(isRecord(modelsRes) && modelsRes.unavailable) && models.length === 0
+          const entry: EngineCatalogEntry = {
             id: agent.id,
             name: agent.name,
             isDefault: agent.isDefault,
-            models: normalizeModelCatalog(rawModels)
-          } satisfies EngineCatalogEntry
+            models,
+            ...(isUnavailable ? { unavailable: true } : {})
+          }
+          return entry
         })
       )
 
+      // Silently degrade per-engine model catalog failures (e.g. pi or other
+      // unconfigured/unsigned-in/unsupported engines) without emitting global warnings.
       const engines: EngineCatalogEntry[] = []
       settled.forEach((outcome, index) => {
         const agent = installedAgents[index]
@@ -840,44 +853,43 @@ export function createOrcaBackend(): OrcaBackend {
         } else {
           const msg =
             outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
-          warnings.push(s.warnCatalogFailed(agent.name, msg))
           engines.push({
             id: agent.id,
             name: agent.name,
             isDefault: agent.isDefault,
             models: [],
-            error: msg
+            unavailable: true,
+            ...(msg ? { error: msg } : {})
           })
         }
       })
 
-      return { engines: sortEngines(engines), warnings }
+      return { engines: sortEngines(engines), warnings: [] }
     },
 
     async listUsage(locale: UiLocale = 'en') {
-      const s = getWorkerStrings(locale)
       try {
-        const res = await runOrcaJson(['account', 'list', '--json'], 15000, locale)
+        const res = await execOrcaJson(['account', 'list', '--json'], 15000, locale)
         return { usage: parseAccountListUsage(res, locale), warnings: [] }
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error)
+      } catch {
+        // Live quota telemetry is auxiliary; degrade silently without global warnings.
         return {
           usage: {},
-          warnings: [s.warnUsageFailed(msg)]
+          warnings: []
         }
       }
     },
 
     async setBotConfig(botName, target, previous) {
       const args = buildBotSetArgs(botName, target, previous)
-      await runOrcaJson(args, 20000)
+      await execOrcaJson(args, 20000)
     },
 
     async openBotHome(botName, homeChatId) {
       let chatId = typeof homeChatId === 'string' && homeChatId.trim() ? homeChatId.trim() : null
       if (!chatId) {
         try {
-          const chatsRes = await runOrcaJson(['bot', 'chats', '--bot', botName, '--json'], 10000)
+          const chatsRes = await execOrcaJson(['bot', 'chats', '--bot', botName, '--json'], 10000)
           const chats = isRecord(chatsRes) && Array.isArray(chatsRes.chats) ? chatsRes.chats : []
           const homeChat = chats.find((c) => isRecord(c) && c.home === true && typeof c.id === 'string')
           if (isRecord(homeChat) && typeof homeChat.id === 'string' && homeChat.id.trim()) {
@@ -890,21 +902,21 @@ export function createOrcaBackend(): OrcaBackend {
 
       if (chatId) {
         try {
-          await runOrcaJson(['bot', 'chats', 'open', chatId, '--bot', botName, '--focus', '--json'], 10000)
+          await execOrcaJson(['bot', 'chats', 'open', chatId, '--bot', botName, '--focus', '--json'], 10000)
           return { opened: true, mode: 'home_chat' }
         } catch {
           // Fall back to opening the bot in a dedicated desktop window.
         }
       }
 
-      await runOrcaJson(['open', '--new-window', '--bot', botName, '--json'], 10000)
+      await execOrcaJson(['open', '--new-window', '--bot', botName, '--json'], 10000)
       return { opened: true, mode: 'new_window' }
     },
 
     async openPanel(panelId) {
       let pluginKey = 'local.model-deck'
       try {
-        const res = await runOrcaJson(['plugin', 'list', '--json'], 10000)
+        const res = await execOrcaJson(['plugin', 'list', '--json'], 10000)
         const plugins = isRecord(res) && Array.isArray(res.plugins) ? res.plugins : []
         const found = plugins.find(
           (p) =>
@@ -918,7 +930,7 @@ export function createOrcaBackend(): OrcaBackend {
       } catch {
         // Fallback to local.model-deck
       }
-      await runOrcaJson(['plugin', 'open', pluginKey, '--panel', panelId, '--json'], 10000)
+      await execOrcaJson(['plugin', 'open', pluginKey, '--panel', panelId, '--json'], 10000)
     }
   }
 }

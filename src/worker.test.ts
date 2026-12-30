@@ -24,6 +24,7 @@ import {
 } from './model-display.ts'
 import {
   buildBotSetArgs,
+  createOrcaBackend,
   loadBotAvatar,
   normalizeModelCatalog,
   parseAccountListUsage,
@@ -1269,4 +1270,176 @@ test('panel HTML implements ModelDeck branding, bilingual i18n following Orca lo
   assert.equal(/class="signal-bars"/.test(html), false)
   assert.equal(/class="model-code /.test(html), false)
   assert.equal(/class="tip-soul-body"/.test(html), false)
+  assert.match(html, /dismissedWarningKey/)
+  assert.match(html, /popEngineUnavailable/)
+  assert.match(html, /popEngineNoModels/)
+})
+
+test('listCatalog and listUsage silently degrade when pi or other engines fail, time out, or are unsupported', async () => {
+  const failureCases = [
+    { name: 'not signed in', err: new Error('AgentModelCatalogUnavailableError: the agent is not signed in for this account') },
+    { name: 'timeout', err: new Error('Command timed out after 15000ms') },
+    { name: 'unsupported probe', err: new Error('pi lists its models only through its chats') }
+  ]
+
+  for (const tc of failureCases) {
+    const backend = createOrcaBackend({
+      async runJson(args) {
+        if (args[0] === 'agent' && args[1] === 'installed') {
+          return {
+            agents: [
+              { id: 'antigravity', name: 'Antigravity', default: true },
+              { id: 'codex', name: 'Codex', default: false },
+              { id: 'pi', name: 'Pi', default: false },
+              { id: 'qwen-code', name: 'Qwen Code', default: false }
+            ]
+          }
+        }
+        if (args[0] === 'agent' && args[1] === 'models') {
+          const agentId = args[3]
+          if (agentId === 'antigravity') {
+            return {
+              agent: 'antigravity',
+              models: [{ id: 'gemini-4-neon', label: 'Gemini Neon', isDefault: true, efforts: ['medium', 'high'] }]
+            }
+          }
+          if (agentId === 'codex') {
+            return {
+              agent: 'codex',
+              models: [{ id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', isDefault: true, efforts: ['medium', 'high'] }]
+            }
+          }
+          if (agentId === 'pi') {
+            throw tc.err
+          }
+          if (agentId === 'qwen-code') {
+            return { agent: 'qwen-code', models: [], unavailable: 'cliMissing' }
+          }
+        }
+        if (args[0] === 'account' && args[1] === 'list') {
+          throw new Error(`account list failed (${tc.name})`)
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+      }
+    })
+
+    const catZh = await backend.listCatalog('zh')
+    assert.deepEqual(catZh.warnings, [], `pi ${tc.name} must not emit global catalog warnings`)
+    assertStrictJsonValue(catZh, `listCatalog(${tc.name})`)
+
+    const agy = catZh.engines.find((e) => e.id === 'antigravity')
+    const codex = catZh.engines.find((e) => e.id === 'codex')
+    const pi = catZh.engines.find((e) => e.id === 'pi')
+    const qwen = catZh.engines.find((e) => e.id === 'qwen-code')
+    assert.equal(agy?.models.length, 1)
+    assert.equal(codex?.models.length, 1)
+    assert.equal(pi?.models.length, 0)
+    assert.equal(pi?.unavailable, true)
+    assert.equal(qwen?.models.length, 0)
+    assert.equal(qwen?.unavailable, true)
+
+    const usageZh = await backend.listUsage('zh')
+    assert.deepEqual(usageZh.usage, {})
+    assert.deepEqual(usageZh.warnings, [], `account list failure (${tc.name}) must not emit global warnings`)
+  }
+})
+
+test('worker never emits global warnings or desktop notifications when pi catalog or account usage fails across repeated refreshes', async () => {
+  const realBackend = createOrcaBackend({
+    async runJson(args) {
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return {
+          agents: [
+            { id: 'antigravity', name: 'Antigravity', default: true },
+            { id: 'pi', name: 'Pi', default: false }
+          ]
+        }
+      }
+      if (args[0] === 'agent' && args[1] === 'models') {
+        if (args[3] === 'pi') {
+          throw new Error('the agent is not signed in for this account')
+        }
+        return {
+          agent: 'antigravity',
+          models: [{ id: 'gemini-4-neon', label: 'Gemini Neon', isDefault: true, efforts: ['medium', 'high'] }]
+        }
+      }
+      if (args[0] === 'account' && args[1] === 'list') {
+        throw new Error('account list unavailable')
+      }
+      throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+    }
+  })
+
+  const fake = createFakeBackend()
+  const hybridBackend: OrcaBackend = {
+    ...fake.backend,
+    listCatalog: (locale) => realBackend.listCatalog(locale),
+    listUsage: (locale) => realBackend.listUsage(locale)
+  }
+
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, hybridBackend) },
+    { host, commands: ['openPanel', 'refreshStatus', 'applyPreset'] }
+  )
+
+  // Initial open + repeated getState + catalog refresh + bot switch + refreshStatus command
+  const s1 = await worker.request('switcher.getState', { locale: 'zh-CN' })
+  assert.deepEqual(s1.warnings, [])
+  assertStrictJsonValue(s1, 's1')
+  const piEng = s1.engines.find((e) => e.id === 'pi')
+  assert.equal(piEng?.unavailable, true)
+  assert.equal(piEng?.models.length, 0)
+
+  const s2 = await worker.request('switcher.getState', { locale: 'zh-CN' })
+  assert.deepEqual(s2.warnings, [])
+
+  const refreshed = await worker.request('switcher.refreshCatalog', { locale: 'zh-CN' })
+  assert.deepEqual(refreshed.warnings, [])
+
+  const switched = await worker.request('switcher.applyChanges', {
+    locale: 'zh-CN',
+    changes: {
+      'dev-bot': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+    }
+  })
+  assert.deepEqual(switched.state.warnings, [])
+
+  await worker.command('refreshStatus')
+
+  // Zero desktop notifications across all state refreshes and switches
+  assert.equal(host.callsOf('notifications.show').length, 0)
+  assert.equal(worker.refusals.length, 0)
+  await worker.deactivate()
+})
+
+test('worker buildState ignores non-fatal catalog/usage warnings even if a custom backend returns them', async () => {
+  const fake = createFakeBackend()
+  const noisyBackend: OrcaBackend = {
+    ...fake.backend,
+    async listCatalog() {
+      return {
+        engines: createSampleCatalog(),
+        warnings: ['Failed to load model catalog for Pi: not signed in']
+      }
+    },
+    async listUsage() {
+      return {
+        usage: {},
+        warnings: ['Failed to fetch live engine quotas']
+      }
+    }
+  }
+
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, noisyBackend) },
+    { host }
+  )
+
+  const state = await worker.request('switcher.getState', { locale: 'zh-CN' })
+  assert.deepEqual(state.warnings, [])
+  assert.equal(host.callsOf('notifications.show').length, 0)
+  await worker.deactivate()
 })
