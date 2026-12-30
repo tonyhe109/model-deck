@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "model-deck",
   "name": "ModelDeck",
-  "version": "0.2.0",
-  "description": "Multi-host model console, hybrid preset deck, glossy engine energy monitor & daily token tracker for all your Orca bots.",
+  "version": "0.3.0",
+  "description": "Multi-host model deck, indigo quota strip, grouped model filter, daily token sorting & hybrid preset switcher for all your Orca bots.",
   "license": "MIT",
   "icon": "assets/icon.png",
   "engines": {

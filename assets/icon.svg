@@ -1,58 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
   <defs>
     <linearGradient id="bg-grad" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#22994b" />
-      <stop offset="52%" stop-color="#177338" />
-      <stop offset="100%" stop-color="#0d4723" />
+      <stop offset="0%" stop-color="#6b5ce7" />
+      <stop offset="52%" stop-color="#5849d9" />
+      <stop offset="100%" stop-color="#3a2ea6" />
     </linearGradient>
-    <radialGradient id="top-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(150 92) rotate(42) scale(360 280)">
-      <stop offset="0%" stop-color="#6ee79a" stop-opacity="0.34" />
-      <stop offset="100%" stop-color="#6ee79a" stop-opacity="0" />
+    <radialGradient id="top-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(152 96) rotate(42) scale(360 280)">
+      <stop offset="0%" stop-color="#c4beff" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#c4beff" stop-opacity="0" />
     </radialGradient>
-    <linearGradient id="card-top" x1="120" y1="108" x2="392" y2="274" gradientUnits="userSpaceOnUse">
+    <linearGradient id="top-layer" x1="116" y1="110" x2="396" y2="250" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="100%" stop-color="#e8f7ed" />
+      <stop offset="100%" stop-color="#e5e1ff" />
     </linearGradient>
-    <linearGradient id="toggle-track" x1="184" y1="188" x2="328" y2="188" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#167036" />
-      <stop offset="100%" stop-color="#25a352" />
-    </linearGradient>
-    <filter id="card-shadow" x="72" y="88" width="368" height="224" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#072713" flood-opacity="0.34" />
+    <filter id="layer-shadow" x="72" y="96" width="368" height="220" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#1c1559" flood-opacity="0.32" />
     </filter>
   </defs>
 
   <!-- Squircle container -->
   <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg-grad)" />
   <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#top-glow)" />
-  <rect x="27" y="27" width="458" height="458" rx="109" stroke="#ffffff" stroke-opacity="0.16" stroke-width="6" />
+  <rect x="27" y="27" width="458" height="458" rx="109" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6" />
 
   <!-- Bottom deck layer -->
-  <rect x="136" y="328" width="240" height="68" rx="22" fill="#ffffff" fill-opacity="0.22" stroke="#ffffff" stroke-opacity="0.18" stroke-width="2" />
+  <path d="M106 322 L256 392 L406 322" stroke="#ffffff" stroke-opacity="0.56" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
 
   <!-- Middle deck layer -->
-  <rect x="114" y="264" width="284" height="84" rx="26" fill="#ffffff" fill-opacity="0.46" stroke="#ffffff" stroke-opacity="0.28" stroke-width="2" />
+  <path d="M106 254 L256 324 L406 254" stroke="#ffffff" stroke-opacity="0.82" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
 
-  <!-- Top hero card with model/effort switcher pill -->
-  <g filter="url(#card-shadow)">
-    <rect x="92" y="112" width="328" height="176" rx="34" fill="url(#card-top)" />
-    <rect x="93.5" y="113.5" width="325" height="173" rx="32.5" stroke="#ffffff" stroke-opacity="0.9" stroke-width="3" />
+  <!-- Top hero isometric deck layer -->
+  <g filter="url(#layer-shadow)">
+    <path d="M244 114 C251.5 110.5 260.5 110.5 268 114 L402 176.5 C412.5 181.4 412.5 196.6 402 201.5 L268 264 C260.5 267.5 251.5 267.5 244 264 L110 201.5 C99.5 196.6 99.5 181.4 110 176.5 Z" fill="url(#top-layer)" stroke="#ffffff" stroke-width="6" stroke-linejoin="round" />
 
-    <!-- Top-left model signal dots (representing multi-engine slots) -->
-    <circle cx="144" cy="156" r="10" fill="#1e7e3b" />
-    <circle cx="176" cy="156" r="10" fill="#f59e0b" />
-    <circle cx="208" cy="156" r="10" fill="#6366f1" />
-
-    <!-- Top-right effort energy bars -->
-    <rect x="308" y="148" width="16" height="16" rx="4.5" fill="#1e7e3b" />
-    <rect x="330" y="148" width="16" height="16" rx="4.5" fill="#1e7e3b" />
-    <rect x="352" y="148" width="16" height="16" rx="4.5" fill="#1e7e3b" fill-opacity="0.24" />
-
-    <!-- Center-bottom signature Orca green toggle/slider capsule -->
-    <rect x="134" y="196" width="244" height="54" rx="27" fill="url(#toggle-track)" />
-    <circle cx="182" cy="223" r="6" fill="#ffffff" fill-opacity="0.52" />
-    <circle cx="236" cy="223" r="6" fill="#ffffff" fill-opacity="0.72" />
-    <circle cx="290" cy="223" r="6" fill="#ffffff" fill-opacity="0.88" />
-    <circle cx="348" cy="223" r="20" fill="#ffffff" />
+    <!-- 4 semantic reasoning effort dots embedded in the top deck -->
+    <circle cx="208" cy="189" r="11" fill="#78a4e0" />
+    <circle cx="240" cy="189" r="11" fill="#39b49e" />
+    <circle cx="272" cy="189" r="11" fill="#f5aa53" />
+    <circle cx="304" cy="189" r="11" fill="#df7163" />
   </g>
 </svg>

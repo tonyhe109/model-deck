@@ -1249,48 +1249,81 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
   }
 })
 
-test('panel HTML implements ModelDeck v0.2.0 console header, multi-host switcher, glossy energy pod, bilingual i18n, persistent Today token column, and 380ms/150ms buffered quick card', () => {
+test('panel HTML implements ModelDeck v0.3.0 indigo design, host selector, quota strip, grouped model filter, token sorting, 4-dot effort scale, and 380ms/150ms buffered quick card', () => {
   const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
-  assert.match(html, /<h1 class="brand-name">ModelDeck<\/h1>/)
-  assert.match(html, /class="deck-header"/)
-  assert.match(html, /id="hostSwitcher"/)
-  assert.match(html, /id="presetPod"/)
-  assert.match(html, /id="energyPod"/)
-  assert.match(html, /class="energy-track"/)
-  assert.match(html, /class="energy-fill/)
-  assert.match(html, /id="remoteBanner"/)
-  assert.match(html, /id="langToggleBtn"/)
-  assert.match(html, /class="deck-key/)
-  assert.match(html, /class="remote-wo-badge"/)
-  assert.match(html, /class="remote-pushed-tag"/)
+  const manifest = JSON.parse(readFileSync(join(process.cwd(), 'orca-plugin.json'), 'utf8'))
+
+  // Manifest version & unchanged capabilities
+  assert.equal(manifest.version, '0.3.0')
+  assert.deepEqual(
+    manifest.capabilities.map((c: { kind: string }) => c.kind),
+    ['storage:own', 'notifications:show']
+  )
+
+  // Indigo/Violet palette + light & dark theme support
+  assert.match(html, /--accent:\s*#5849d9/)
+  assert.match(html, /--pale:\s*#efedff/)
+  assert.match(html, /html\.dark\s*\{/)
+  assert.match(html, /prefers-color-scheme:\s*dark/)
+  assert.match(html, /window\.orca\.on\('theme'/)
+
+  // Header: brand, host dropdown, search, refresh, bilingual toggle — no offline demo tag
+  assert.match(html, /<span>ModelDeck<\/span>/)
+  assert.match(html, /data-nav="hosts"/)
+  assert.match(html, /id="mainSearchInput"/)
+  assert.match(html, /data-action="refresh"/)
+  assert.match(html, /data-action="toggle-lang"/)
   assert.match(html, /window\.orca\.locale/)
-  assert.match(html, /const I18N = \{/)
-  assert.match(html, /thTodayTokens: 'Today'/)
-  assert.match(html, /thTodayTokens: '今日 Token'/)
-  assert.match(html, /class="live-model-name"/)
-  assert.match(html, /class="effort-meter lv-/)
-  assert.match(html, /class="bot-avatar-wrap"/)
-  assert.match(html, /class="bot-status-dot/)
-  assert.match(html, /tokenCell\.className = 'token-cell'/)
-  assert.match(html, /class="token-val/)
-  assert.match(html, /class="token-mini-track"/)
+  assert.equal(/离线演示/.test(html), false)
+  assert.equal(/Offline demo/i.test(html), false)
+
+  // Top quota energy strip + full quotas modal + remote write-only strip
+  assert.match(html, /id="quotaStrip"/)
+  assert.match(html, /class="allQuotas"/)
+  assert.match(html, /id="remoteStrip"/)
+  assert.match(html, /全部配额/)
+  assert.match(html, /All quotas/)
+
+  // Plan row: preset dropdown (preview only), save preset modal, reset, primary switch + confirm modal
+  assert.match(html, /data-nav="presets"/)
+  assert.match(html, /data-action="apply-preset-preview"/)
+  assert.match(html, /data-action="open-save-modal"/)
+  assert.match(html, /data-action="open-apply-modal"/)
+  assert.match(html, /data-action="confirm-apply"/)
+  assert.match(html, /switcher\.applyChanges/)
+  assert.match(html, /switcher\.savePreset/)
+  assert.match(html, /switcher\.deletePreset/)
+
+  // Bot list toolbar: total today tokens, dynamic engine filters, grouped model filter, batch mode
+  assert.match(html, /class="totalTokens"/)
+  assert.match(html, /data-nav="models"/)
+  assert.match(html, /class="byModel"/)
+  assert.match(html, /class="batch"/)
+  assert.match(html, /data-action="open-batch-picker"/)
+
+  // Table: clickable token sort, 4-dot semantic effort scale, prefix stripping, arrow/reset, 3-in-1 picker
+  assert.match(html, /data-action="toggle-sort"/)
+  assert.match(html, /class="effort lv\$\{meta\.level\}"/)
+  assert.match(html, /\.lv1 \.on\s*\{\s*background:\s*#78a4e0/)
+  assert.match(html, /\.lv2 \.on\s*\{\s*background:\s*#39b49e/)
+  assert.match(html, /\.lv3 \.on\s*\{\s*background:\s*#f5aa53/)
+  assert.match(html, /\.lv4 \.on\s*\{\s*background:\s*#df7163/)
   assert.match(html, /function stripModelBrandPrefix\(/)
   assert.match(html, /function formatCompactTokens\(/)
+  assert.match(html, /data-action="reset-row"/)
+  assert.match(html, /data-action="open-picker"/)
+  assert.match(html, /id="pickerEffortSlider"/)
+  assert.match(html, /function positionFloating\(/)
+
+  // 380ms / 150ms buffered hover quick-peek card + real openBotHome + warning dismissal memory
   assert.match(html, new RegExp(`BOT_CARD_OPEN_DELAY_MS\\s*=\\s*${HOVER_CARD_OPEN_DELAY_MS}`))
   assert.match(html, new RegExp(`BOT_CARD_CLOSE_DELAY_MS\\s*=\\s*${HOVER_CARD_CLOSE_DELAY_MS}`))
   assert.match(html, /function scheduleBotCardOpen\(/)
   assert.match(html, /function scheduleBotCardClose\(/)
-  assert.match(html, /function showBotQuickCard\(/)
-  assert.match(html, /class="qcard-positioning"/)
-  assert.match(html, /class="qcard-metrics"/)
-  assert.match(html, /tooltipEl\.addEventListener\('mouseenter'/)
+  assert.match(html, /class="floating peek"/)
   assert.match(html, /switcher\.openBotHome/)
-  assert.equal(/class="signal-bars"/.test(html), false)
-  assert.equal(/class="model-code /.test(html), false)
-  assert.equal(/class="tip-soul-body"/.test(html), false)
   assert.match(html, /dismissedWarningKey/)
-  assert.match(html, /popEngineUnavailable/)
-  assert.match(html, /popEngineNoModels/)
+  assert.match(html, /class="appliedTag"/)
 })
 
 test('listCatalog and listUsage silently degrade when pi or other engines fail, time out, or are unsupported', async () => {
