@@ -14,6 +14,7 @@ import {
   parseCodexRolloutContent,
   parsePiJsonlContent
 } from './bot-tokens.ts'
+import { normalizeLocaleTag, resolveWorkerLocale } from './i18n.ts'
 import {
   extractOneLineSoulSummary,
   formatCompactTokens,
@@ -28,16 +29,17 @@ import {
   parseAccountListUsage,
   parseSoulMarkdown,
   readBotSoul,
+  readOrcaUiLanguageFromDb,
   resolveOrcaAppDataDir,
   resolveOrcaBin,
   resolveSqliteBin,
   type OrcaBackend
 } from './orca-backend.ts'
 import {
-  BUILTIN_PRESET_IDS,
-  KNOWN_BOT_TAGS,
   PRESETS_STORAGE_KEY,
-  createBuiltinPresets
+  normalizeStoredPresets,
+  sortBots,
+  summarizeStatusBar
 } from './presets.ts'
 import type { BotConfig, BotInfo, EngineCatalogEntry, EngineUsage } from './protocol.ts'
 import { activateWithBackend, toStrictJson } from './worker.ts'
@@ -68,19 +70,25 @@ function assertStrictJsonValue(value: unknown, path = 'root'): void {
   assert.fail(`${path} is not a valid JSON value (type: ${typeof value})`)
 }
 
+const SAMPLE_BOT_SPECS: ReadonlyArray<{ name: string; cfg: BotConfig }> = [
+  { name: 'lead-bot', cfg: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' } },
+  { name: 'dev-bot', cfg: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' } },
+  { name: 'qa-bot', cfg: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'medium' } },
+  { name: 'ops-bot', cfg: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' } }
+]
+
 function createSampleBots(overrides?: Partial<Record<string, BotConfig>>): BotInfo[] {
-  const gemini = createBuiltinPresets().find((p) => p.id === BUILTIN_PRESET_IDS.GEMINI)!
-  return Object.entries(gemini.entries).map(([name, cfg], idx) => ({
+  return SAMPLE_BOT_SPECS.map(({ name, cfg }, idx) => ({
     id: `bot-${idx + 1}`,
     name,
-    tag: KNOWN_BOT_TAGS[name] ?? '',
+    tag: '',
     paused: false,
     specialty: `${name} specialty`,
     folder: `folder-${idx + 1}`,
     avatarDataUrl: null,
     avatarEmoji: null,
     soulTitle: `${name} SOUL`,
-    soulSummary: `${name} specialty`,
+    soulSummary: `${name} handles automated workflows.`,
     soulSource: 'soul_md',
     homeChatId: `home-chat-${idx + 1}`,
     chatsCount: 3,
@@ -92,7 +100,7 @@ function createSampleBots(overrides?: Partial<Record<string, BotConfig>>): BotIn
       cacheRead: (idx + 1) * 100_000,
       cacheWrite: 0,
       calls: idx + 1,
-      sources: ['antigravity'],
+      sources: [cfg.agent],
       status: 'ok'
     },
     current: overrides?.[name] ? { ...overrides[name]! } : { ...cfg }
@@ -187,11 +195,11 @@ function createSampleUsage(): Record<string, EngineUsage> {
       provider: 'antigravity',
       status: 'ok',
       planType: null,
-      accountLabel: 'tony@example.com',
+      accountLabel: 'user@example.com',
       primary: {
         id: 'gemini-weekly',
-        label: 'Gemini 周额度',
-        shortLabel: 'Gemini 周',
+        label: 'Gemini Weekly',
+        shortLabel: 'Gemini 7d',
         usedPercent: 15,
         remainingPercent: 85,
         windowMinutes: 10080,
@@ -201,8 +209,8 @@ function createSampleUsage(): Record<string, EngineUsage> {
       windows: [
         {
           id: 'gemini-weekly',
-          label: 'Gemini 周额度',
-          shortLabel: 'Gemini 周',
+          label: 'Gemini Weekly',
+          shortLabel: 'Gemini 7d',
           usedPercent: 15,
           remainingPercent: 85,
           windowMinutes: 10080,
@@ -221,8 +229,8 @@ function createSampleUsage(): Record<string, EngineUsage> {
       accountLabel: 'codex@example.com',
       primary: {
         id: 'weekly',
-        label: '周额度',
-        shortLabel: '周',
+        label: 'Weekly Quota',
+        shortLabel: '7d',
         usedPercent: 9,
         remainingPercent: 91,
         windowMinutes: 10080,
@@ -232,8 +240,8 @@ function createSampleUsage(): Record<string, EngineUsage> {
       windows: [
         {
           id: 'weekly',
-          label: '周额度',
-          shortLabel: '周',
+          label: 'Weekly Quota',
+          shortLabel: '7d',
           usedPercent: 9,
           remainingPercent: 91,
           windowMinutes: 10080,
@@ -252,6 +260,7 @@ function createFakeBackend(options?: {
   failOnBot?: string
   catalog?: EngineCatalogEntry[]
   usage?: Record<string, EngineUsage>
+  orcaUiLanguage?: string | null
 }) {
   const bots = options?.bots ?? createSampleBots()
   const setCalls: Array<{ botName: string; target: BotConfig; previous?: BotConfig }> = []
@@ -260,9 +269,12 @@ function createFakeBackend(options?: {
   let catalogCalls = 0
 
   const backend: OrcaBackend = {
+    async readOrcaUiLanguage() {
+      return options?.orcaUiLanguage ?? 'en-US'
+    },
     async listBots() {
       return {
-        bots: bots.map((b) => ({ ...b, current: { ...b.current } })),
+        bots: sortBots(bots.map((b) => ({ ...b, current: { ...b.current } }))),
         warnings: []
       }
     },
@@ -300,35 +312,82 @@ function createFakeBackend(options?: {
   return { backend, bots, setCalls, openedPanels, openedBotHomes, getCatalogCalls: () => catalogCalls }
 }
 
-test('built-in Gemini and Codex presets match all 9 bots accurately', () => {
-  const presets = createBuiltinPresets()
-  assert.equal(presets.length, 2)
+test('fresh install starts with zero hardcoded presets and normalizes saved presets cleanly', () => {
+  assert.deepEqual(normalizeStoredPresets(null), [])
+  assert.deepEqual(normalizeStoredPresets([]), [])
 
-  const gemini = presets.find((p) => p.id === BUILTIN_PRESET_IDS.GEMINI)!
-  const codex = presets.find((p) => p.id === BUILTIN_PRESET_IDS.CODEX)!
-
-  assert.equal(gemini.builtin, true)
-  assert.equal(codex.builtin, true)
-  assert.equal(Object.keys(gemini.entries).length, 9)
-  assert.equal(Object.keys(codex.entries).length, 9)
-
-  assert.deepEqual(gemini.entries['team - leader'], { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' })
-  assert.deepEqual(gemini.entries['team - ui ux'], { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
-  assert.deepEqual(gemini.entries['team- data'], { agent: 'antigravity', model: 'gemini-helium', effort: 'medium' })
-  assert.deepEqual(gemini.entries['team - qa'], { agent: 'antigravity', model: 'gemini-helium', effort: 'high' })
-  assert.deepEqual(gemini.entries['team - ops'], { agent: 'antigravity', model: 'gemini-helium', effort: 'high' })
-  assert.deepEqual(gemini.entries['托尼-麦克'], { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' })
-
-  assert.deepEqual(codex.entries['team - leader'], { agent: 'codex', model: 'gpt-6.3-astra', effort: 'medium' })
-  assert.deepEqual(codex.entries['team - ui ux'], { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' })
-  assert.deepEqual(codex.entries['team- data'], { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' })
-  assert.deepEqual(codex.entries['team - qa'], { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' })
-  assert.deepEqual(codex.entries['team - ops'], { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' })
-  assert.deepEqual(codex.entries['托尼-麦克'], { agent: 'codex', model: 'gpt-6.3-astra', effort: 'medium' })
+  const normalized = normalizeStoredPresets([
+    {
+      id: 'preset-1',
+      name: 'Hybrid Sprint',
+      entries: {
+        'lead-bot': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
+        'dev-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+      }
+    },
+    { id: 'empty-preset', name: 'Invalid Empty', entries: {} }
+  ])
+  assert.equal(normalized.length, 1)
+  assert.equal(normalized[0]!.builtin, false)
+  assert.equal(normalized[0]!.name, 'Hybrid Sprint')
 })
 
-test('parseAccountListUsage extracts real antigravity & codex usage and ignores unavailable providers', () => {
-  const parsed = parseAccountListUsage({
+test('locale resolution prioritizes Orca frame locale, Orca explicit UI language, cached frame, then system fallback', () => {
+  assert.equal(normalizeLocaleTag('zh-CN'), 'zh')
+  assert.equal(normalizeLocaleTag('zh-Hans'), 'zh')
+  assert.equal(normalizeLocaleTag('en-US'), 'en')
+  assert.equal(normalizeLocaleTag('ja-JP'), 'en')
+
+  const fromFrame = resolveWorkerLocale({
+    frameLocale: 'zh-CN',
+    orcaSettingLocale: 'en-US',
+    systemLocale: 'en-US'
+  })
+  assert.deepEqual(fromFrame, { locale: 'zh', source: 'orca_frame', rawTag: 'zh-CN' })
+
+  const fromSetting = resolveWorkerLocale({
+    frameLocale: null,
+    orcaSettingLocale: 'zh-CN',
+    cachedFrameLocale: 'en-US',
+    systemLocale: 'en-US'
+  })
+  assert.deepEqual(fromSetting, { locale: 'zh', source: 'orca_settings', rawTag: 'zh-CN' })
+
+  // When Orca setting is "system", cached frame locale takes precedence over process env
+  const fromCached = resolveWorkerLocale({
+    frameLocale: null,
+    orcaSettingLocale: 'system',
+    cachedFrameLocale: 'en-GB',
+    systemLocale: 'zh-CN'
+  })
+  assert.deepEqual(fromCached, { locale: 'en', source: 'cached_frame', rawTag: 'en-GB' })
+
+  const fromSystem = resolveWorkerLocale({
+    frameLocale: null,
+    orcaSettingLocale: 'system',
+    cachedFrameLocale: null,
+    systemLocale: 'zh-CN'
+  })
+  assert.deepEqual(fromSystem, { locale: 'zh', source: 'system', rawTag: 'zh-CN' })
+})
+
+test('summarizeStatusBar supports both English and Chinese cleanly', () => {
+  const bots = createSampleBots()
+  const en = summarizeStatusBar(bots, [], 'en')
+  assert.match(en.text, /^Hybrid 2G·2C$/)
+  assert.match(en.tooltip, /^ModelDeck · Active: Hybrid 2G·2C \(4 bots\)/)
+
+  const zh = summarizeStatusBar(bots, [], 'zh')
+  assert.match(zh.text, /^混搭 2G·2C$/)
+  assert.match(zh.tooltip, /^ModelDeck · 当前配置：混搭 2G·2C（4 个 Bot）/)
+
+  const emptyEn = summarizeStatusBar([], [], 'en')
+  assert.equal(emptyEn.text, 'ModelDeck')
+  assert.match(emptyEn.tooltip, /No local bots detected/)
+})
+
+test('parseAccountListUsage extracts real antigravity & codex usage with bilingual labels and ignores unavailable providers', () => {
+  const payload = {
     rateLimits: {
       antigravity: {
         provider: 'antigravity',
@@ -352,7 +411,7 @@ test('parseAccountListUsage extracts real antigravity & codex usage and ignores 
             resetDescription: null
           }
         ],
-        usageMetadata: { account: { email: 'tonyhua.he@gmail.com' } }
+        usageMetadata: { account: { email: 'user@example.com' } }
       },
       codex: {
         provider: 'codex',
@@ -373,45 +432,49 @@ test('parseAccountListUsage extracts real antigravity & codex usage and ignores 
         session: null
       }
     }
-  })
+  }
 
-  assert.equal(Object.keys(parsed).length, 2)
-  assert.equal(parsed.antigravity?.primary?.usedPercent, 15)
-  assert.equal(parsed.antigravity?.primary?.remainingPercent, 85)
-  assert.equal(parsed.antigravity?.primary?.shortLabel, 'Gemini 周')
-  assert.equal(parsed.antigravity?.windows.length, 2)
-  assert.equal(parsed.codex?.planType, 'Prolite')
-  assert.equal(parsed.codex?.primary?.usedPercent, 9)
-  assert.equal(parsed.codex?.primary?.remainingPercent, 91)
-  assert.equal(parsed.claude, undefined)
+  const parsedEn = parseAccountListUsage(payload, 'en')
+  assert.equal(Object.keys(parsedEn).length, 2)
+  assert.equal(parsedEn.antigravity?.primary?.usedPercent, 15)
+  assert.equal(parsedEn.antigravity?.primary?.remainingPercent, 85)
+  assert.equal(parsedEn.antigravity?.primary?.shortLabel, 'Gemini 7d')
+  assert.equal(parsedEn.antigravity?.windows.length, 2)
+  assert.equal(parsedEn.codex?.planType, 'Prolite')
+  assert.equal(parsedEn.codex?.primary?.label, 'Weekly Quota')
+  assert.equal(parsedEn.claude, undefined)
+
+  const parsedZh = parseAccountListUsage(payload, 'zh')
+  assert.equal(parsedZh.antigravity?.primary?.shortLabel, 'Gemini 周')
+  assert.equal(parsedZh.codex?.primary?.label, '周额度')
 })
 
 test('buildBotSetArgs builds safe CLI arguments without shell interpolation', () => {
   assert.deepEqual(
-    buildBotSetArgs('team - ui ux', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }),
-    ['bot', 'set', '--bot', 'team - ui ux', '--agent', 'codex', '--model', 'gpt-6.3-astra', '--effort', 'high', '--json']
+    buildBotSetArgs('design-bot', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }),
+    ['bot', 'set', '--bot', 'design-bot', '--agent', 'codex', '--model', 'gpt-6.3-astra', '--effort', 'high', '--json']
   )
 
   assert.deepEqual(
     buildBotSetArgs(
-      'team - dev',
+      'dev-bot',
       { agent: 'antigravity', model: 'gemini-pro-orchestrator-neon', effort: '' },
       { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
     ),
-    ['bot', 'set', '--bot', 'team - dev', '--agent', 'antigravity', '--model', 'gemini-pro-orchestrator-neon', '--json']
+    ['bot', 'set', '--bot', 'dev-bot', '--agent', 'antigravity', '--model', 'gemini-pro-orchestrator-neon', '--json']
   )
 
   assert.deepEqual(
     buildBotSetArgs(
-      'team - dev',
+      'dev-bot',
       { agent: 'antigravity', model: 'gemini-4-neon', effort: '' },
       { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
     ),
-    ['bot', 'set', '--bot', 'team - dev', '--agent', 'antigravity', '--model', 'gemini-4-neon', '--effort', 'default', '--json']
+    ['bot', 'set', '--bot', 'dev-bot', '--agent', 'antigravity', '--model', 'gemini-4-neon', '--effort', 'default', '--json']
   )
 })
 
-test('worker loads initial state, caches catalog, and refreshes catalog on demand', async () => {
+test('worker loads initial state with empty presets, caches catalog, and syncs frame locale', async () => {
   const fake = createFakeBackend()
   const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
   const worker = await mountWorker(
@@ -419,32 +482,31 @@ test('worker loads initial state, caches catalog, and refreshes catalog on deman
     { host }
   )
 
-  const state = await worker.request('switcher.getState')
-  assert.equal(state.bots.length, 9)
+  const state = await worker.request('switcher.getState', { locale: 'en-US' })
+  assert.equal(state.bots.length, 4)
   assert.equal(state.engines.length, 3)
-  assert.equal(state.presets.length, 2)
+  assert.equal(state.presets.length, 0)
+  assert.equal(state.locale, 'en')
+  assert.equal(state.localeSource, 'orca_frame')
   assert.equal(state.usage.antigravity?.primary?.usedPercent, 15)
   assert.equal(state.usage.codex?.primary?.usedPercent, 9)
   assert.equal(fake.getCatalogCalls(), 1)
 
-  // Second getState reuses cached catalog
-  await worker.request('switcher.getState')
+  // Second getState reuses cached catalog and adapts to zh-CN frame locale
+  const zhState = await worker.request('switcher.getState', { locale: 'zh-CN' })
+  assert.equal(zhState.locale, 'zh')
   assert.equal(fake.getCatalogCalls(), 1)
 
   // Explicit refreshCatalog queries backend again
-  const refreshed = await worker.request('switcher.refreshCatalog')
+  const refreshed = await worker.request('switcher.refreshCatalog', { locale: 'en-US' })
   assert.equal(refreshed.engines.length, 3)
   assert.equal(fake.getCatalogCalls(), 2)
-
-  // Presets persisted into storage:own
-  const stored = host.data().storage[PRESETS_STORAGE_KEY]
-  assert.equal(Array.isArray(stored), true)
   assert.equal(worker.refusals.length, 0)
   await worker.deactivate()
 })
 
 test('applyChanges only writes modified bots and continues when a single bot fails', async () => {
-  const fake = createFakeBackend({ failOnBot: 'team - qa' })
+  const fake = createFakeBackend({ failOnBot: 'qa-bot' })
   const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
   const worker = await mountWorker(
     { default: (orca) => activateWithBackend(orca, fake.backend) },
@@ -452,15 +514,16 @@ test('applyChanges only writes modified bots and continues when a single bot fai
   )
 
   const { summary, state } = await worker.request('switcher.applyChanges', {
+    locale: 'en-US',
     changes: {
-      // Unchanged -> should be skipped without calling setBotConfig
-      '托尼-麦克': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
+      // Unchanged -> skipped without calling setBotConfig
+      'lead-bot': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
       // Changed -> succeeds
-      'team - dev': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+      'dev-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
       // Changed -> fails simulated error, must not abort remaining bots
-      'team - qa': { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
-      // Changed -> still executes and succeeds after team - qa fails
-      'team - ops': { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }
+      'qa-bot': { agent: 'antigravity', model: 'gemini-helium', effort: 'high' },
+      // Changed -> still executes and succeeds after qa-bot fails
+      'ops-bot': { agent: 'antigravity', model: 'gemini-helium', effort: 'medium' }
     }
   })
 
@@ -469,17 +532,17 @@ test('applyChanges only writes modified bots and continues when a single bot fai
   assert.equal(summary.skipped, 1)
   assert.equal(fake.setCalls.length, 3)
 
-  const devBot = state.bots.find((b) => b.name === 'team - dev')!
-  const qaBot = state.bots.find((b) => b.name === 'team - qa')!
-  const opsBot = state.bots.find((b) => b.name === 'team - ops')!
+  const devBot = state.bots.find((b) => b.name === 'dev-bot')!
+  const qaBot = state.bots.find((b) => b.name === 'qa-bot')!
+  const opsBot = state.bots.find((b) => b.name === 'ops-bot')!
   assert.deepEqual(devBot.current, { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' })
-  assert.deepEqual(qaBot.current, { agent: 'antigravity', model: 'gemini-helium', effort: 'high' })
-  assert.deepEqual(opsBot.current, { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' })
+  assert.deepEqual(qaBot.current, { agent: 'codex', model: 'gpt-6.3-astra', effort: 'medium' })
+  assert.deepEqual(opsBot.current, { agent: 'antigravity', model: 'gemini-helium', effort: 'medium' })
   assert.equal(worker.posts.some((p) => p.event === 'switcher.stateChanged'), true)
   await worker.deactivate()
 })
 
-test('custom presets support save, overwrite, delete, and protect built-in presets', async () => {
+test('user presets support save, duplicate conflict, overwrite, and delete', async () => {
   const fake = createFakeBackend()
   const host = mockHost({ capabilities: ['storage:own'] })
   const worker = await mountWorker(
@@ -488,66 +551,55 @@ test('custom presets support save, overwrite, delete, and protect built-in prese
   )
 
   const hybridEntries = {
-    '托尼-麦克': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
-    'team - dev': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+    'lead-bot': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
+    'dev-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
   }
 
   const saved = await worker.request('switcher.savePreset', {
-    name: '研发混搭',
-    entries: hybridEntries
+    name: 'Hybrid Sprint',
+    entries: hybridEntries,
+    locale: 'en-US'
   })
-  assert.equal(saved.presets.length, 3)
+  assert.equal(saved.presets.length, 1)
   assert.equal(saved.preset.builtin, false)
 
   // Duplicate without overwrite rejects with conflict
   await assert.rejects(
-    () => worker.request('switcher.savePreset', { name: '研发混搭', entries: hybridEntries }),
+    () => worker.request('switcher.savePreset', { name: 'Hybrid Sprint', entries: hybridEntries, locale: 'en-US' }),
     (err: unknown) => (err as { code?: string })?.code === 'conflict'
   )
 
   // Overwrite updates in place
   const updated = await worker.request('switcher.savePreset', {
-    name: '研发混搭',
-    entries: { ...hybridEntries, 'team - qa': { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' } },
-    overwrite: true
+    name: 'Hybrid Sprint',
+    entries: { ...hybridEntries, 'qa-bot': { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' } },
+    overwrite: true,
+    locale: 'en-US'
   })
-  assert.equal(updated.presets.length, 3)
+  assert.equal(updated.presets.length, 1)
   assert.equal(updated.preset.id, saved.preset.id)
+  assert.equal(Array.isArray(host.data().storage[PRESETS_STORAGE_KEY]), true)
 
-  // Built-in preset cannot be overwritten or deleted
-  await assert.rejects(
-    () => worker.request('switcher.savePreset', { name: 'Gemini 标准', entries: hybridEntries, overwrite: true }),
-    (err: unknown) => (err as { code?: string })?.code === 'invalid_params'
-  )
-  await assert.rejects(
-    () => worker.request('switcher.deletePreset', { id: BUILTIN_PRESET_IDS.GEMINI }),
-    (err: unknown) => (err as { code?: string })?.code === 'invalid_params'
-  )
-
-  // Custom preset deletes cleanly
-  const afterDel = await worker.request('switcher.deletePreset', { id: saved.preset.id })
-  assert.equal(afterDel.presets.length, 2)
-
-  // Restore builtins keeps built-in defaults intact
-  const restored = await worker.request('switcher.restoreBuiltins')
-  assert.equal(restored.presets.length, 2)
+  // Delete cleanly returns to empty list
+  const afterDel = await worker.request('switcher.deletePreset', { id: saved.preset.id, locale: 'en-US' })
+  assert.equal(afterDel.presets.length, 0)
   await worker.deactivate()
 })
 
-test('commands switch presets, skip unlisted bots, notify user, and open panel', async () => {
+test('generic commands open panel, refresh status, and apply saved presets dynamically', async () => {
   const bots = [
     ...createSampleBots(),
     {
       id: 'bot-extra',
-      name: 'team - brand-new',
+      name: 'docs-bot',
       tag: '',
       paused: false,
-      specialty: 'new bot',
+      specialty: 'documentation',
       folder: null,
       avatarDataUrl: null,
       avatarEmoji: null,
       soulTitle: null,
-      soulSummary: 'new bot',
+      soulSummary: 'Writes user documentation.',
       soulSource: 'specialty' as const,
       homeChatId: null,
       chatsCount: 0,
@@ -556,39 +608,52 @@ test('commands switch presets, skip unlisted bots, notify user, and open panel',
       current: { agent: 'pi', model: 'google/gemini-2.5-flash', effort: 'medium' }
     }
   ]
-  const fake = createFakeBackend({ bots })
+  const fake = createFakeBackend({ bots, orcaUiLanguage: 'en-US' })
   const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
   const worker = await mountWorker(
     { default: (orca) => activateWithBackend(orca, fake.backend) },
     {
       host,
-      commands: ['openPanel', 'switchGeminiStandard', 'switchCodexStandard']
+      commands: ['openPanel', 'refreshStatus', 'applyPreset']
     }
   )
 
-  const codexMsg = await worker.command('switchCodexStandard')
-  assert.equal(typeof codexMsg, 'string')
-  assert.match(String(codexMsg), /Codex 标准/)
-  assert.match(String(codexMsg), /成功 9 项/)
-  assert.match(String(codexMsg), /team - brand-new/)
-  assert.equal(fake.setCalls.length, 9)
+  // Open panel command calls backend.openPanel('deck')
+  const openMsg = await worker.command('openPanel')
+  assert.match(String(openMsg), /Opened ModelDeck panel/)
+  assert.deepEqual(fake.openedPanels, ['deck'])
 
-  // Extra bot stays untouched
-  const extraBot = fake.bots.find((b) => b.name === 'team - brand-new')!
-  assert.deepEqual(extraBot.current, { agent: 'pi', model: 'google/gemini-2.5-flash', effort: 'medium' })
+  // Refresh status command syncs bots + catalog
+  const refreshMsg = await worker.command('refreshStatus')
+  assert.match(String(refreshMsg), /5 bots/)
+  assert.match(String(refreshMsg), /3 engines/)
 
-  // Notification was sent
+  // Calling applyPreset with no saved presets opens panel and guides user
+  const emptyApplyMsg = await worker.command('applyPreset')
+  assert.match(String(emptyApplyMsg), /No saved presets yet/)
+
+  // Save a custom preset covering 4 bots (leaving docs-bot unlisted)
+  await worker.request('switcher.savePreset', {
+    name: 'All Codex',
+    locale: 'en-US',
+    entries: {
+      'lead-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+      'dev-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+      'qa-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+      'ops-bot': { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }
+    }
+  })
+
+  // Calling applyPreset with preset name applies only changed bots and skips unlisted docs-bot
+  const appliedMsg = await worker.command('applyPreset', { name: 'All Codex' })
+  assert.match(String(appliedMsg), /Switched to "All Codex": 2 succeeded/)
+  assert.match(String(appliedMsg), /docs-bot/)
+  assert.equal(fake.setCalls.length, 2)
   assert.equal(host.callsOf('notifications.show').length, 1)
 
-  // Switch back to Gemini Standard
-  const geminiMsg = await worker.command('switchGeminiStandard')
-  assert.match(String(geminiMsg), /Gemini 标准/)
-  assert.match(String(geminiMsg), /成功 9 项/)
-
-  // Open panel command calls backend.openPanel
-  const openMsg = await worker.command('openPanel')
-  assert.match(String(openMsg), /已打开/)
-  assert.deepEqual(fake.openedPanels, ['switcher'])
+  // Unlisted docs-bot stays untouched
+  const extraBot = fake.bots.find((b) => b.name === 'docs-bot')!
+  assert.deepEqual(extraBot.current, { agent: 'pi', model: 'google/gemini-2.5-flash', effort: 'medium' })
   assert.equal(worker.refusals.length, 0)
   await worker.deactivate()
 })
@@ -652,44 +717,42 @@ test('worker RPC responses and panel posts never contain undefined own propertie
     { host }
   )
 
-  const state = await worker.request('switcher.getState', { refreshCatalog: true })
+  const state = await worker.request('switcher.getState', { refreshCatalog: true, locale: 'en-US' })
   assertStrictJsonValue(state, 'getState')
 
-  const refreshed = await worker.request('switcher.refreshCatalog')
+  const refreshed = await worker.request('switcher.refreshCatalog', { locale: 'en-US' })
   assertStrictJsonValue(refreshed, 'refreshCatalog')
 
-  // Switching without presetName must omit presetName instead of setting presetName: undefined
   const appliedCustom = await worker.request('switcher.applyChanges', {
+    locale: 'en-US',
     changes: {
-      'team - dev': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+      'dev-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
     }
   })
   assertStrictJsonValue(appliedCustom, 'applyChanges(custom)')
   assert.equal('presetName' in appliedCustom.summary, false)
 
-  // Switching with presetName keeps it cleanly
   const appliedPreset = await worker.request('switcher.applyChanges', {
+    locale: 'en-US',
     changes: {
-      'team - dev': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+      'dev-bot': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
     },
-    presetName: 'Gemini 标准'
+    presetName: 'Balanced Mix'
   })
   assertStrictJsonValue(appliedPreset, 'applyChanges(preset)')
-  assert.equal(appliedPreset.summary.presetName, 'Gemini 标准')
+  assert.equal(appliedPreset.summary.presetName, 'Balanced Mix')
 
   const saved = await worker.request('switcher.savePreset', {
-    name: '测试方案',
+    name: 'Test Deck',
+    locale: 'en-US',
     entries: {
-      'team - dev': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+      'dev-bot': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
     }
   })
   assertStrictJsonValue(saved, 'savePreset')
 
-  const deleted = await worker.request('switcher.deletePreset', { id: saved.preset.id })
+  const deleted = await worker.request('switcher.deletePreset', { id: saved.preset.id, locale: 'en-US' })
   assertStrictJsonValue(deleted, 'deletePreset')
-
-  const restored = await worker.request('switcher.restoreBuiltins')
-  assertStrictJsonValue(restored, 'restoreBuiltins')
 
   assert.ok(worker.posts.length > 0)
   for (const [idx, post] of worker.posts.entries()) {
@@ -747,18 +810,37 @@ test('resolveOrcaBin and resolveOrcaAppDataDir respect Orca runtime env vars', (
   }
 })
 
+test('readOrcaUiLanguageFromDb reads settings.uiLanguage read-only and handles missing DB gracefully', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-lang-test-'))
+  try {
+    const missing = await readOrcaUiLanguageFromDb(join(tempRoot, 'missing.db'))
+    assert.equal(missing, null)
+
+    const dbPath = join(tempRoot, 'profile-state.db')
+    execFileSync(resolveSqliteBin(), [
+      dbPath,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);
+       INSERT INTO profile_state_documents VALUES ('settings', '{"uiLanguage":"zh-CN"}');`
+    ])
+    const detected = await readOrcaUiLanguageFromDb(dbPath)
+    assert.equal(detected, 'zh-CN')
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
 test('parseSoulMarkdown and readBotSoul extract concise one-sentence positioning with specialty fallback and path safety', () => {
   const parsed = parseSoulMarkdown(
-    '# csos-lead · 产研总控\n\n我统筹 **CSOS** 项目，对交付结果负责：守范围、守质量。第二句补充说明不应铺满速览卡。\n\n## 我做什么\n- 拆解交付物并核对证据\n- 守住范围与质量红线\n',
+    '# lead-bot · Delivery Lead\n\nCoordinates **release milestones** and verifies quality. Secondary sentence should not overflow the quick card.\n\n## Responsibilities\n- Break down milestones\n- Verify test evidence\n',
     'fallback specialty'
   )
   assert.equal(parsed.source, 'soul_md')
-  assert.equal(parsed.title, 'csos-lead · 产研总控')
-  assert.equal(parsed.summary, '我统筹 CSOS 项目，对交付结果负责：守范围、守质量。')
-  assert.equal(parsed.summary.includes('拆解交付物'), false)
+  assert.equal(parsed.title, 'lead-bot · Delivery Lead')
+  assert.equal(parsed.summary, 'Coordinates release milestones and verifies quality.')
+  assert.equal(parsed.summary.includes('Break down milestones'), false)
 
   const longSentence = extractOneLineSoulSummary(
-    '# csos-ops\n\nCSOS 正式环境的运维与发布负责人，运行在托尼的 Mac mini 上，直属托尼；负责发布准备、正式发布、数据库核对和受控变更、线上版本与健康核验及异常上报。',
+    '# ops-bot\n\nResponsible for production deployments, database verification, rollout health monitoring, incident escalation, and automated post-release checks across all services.',
     '',
     62
   )
@@ -766,20 +848,20 @@ test('parseSoulMarkdown and readBotSoul extract concise one-sentence positioning
   assert.ok(longSentence.summary.length <= 62, 'one-liner must respect max char budget')
   assert.ok(longSentence.summary.endsWith('…'), 'truncated one-liner should end with ellipsis')
 
-  const fallback = parseSoulMarkdown('', '只做 **精准** 回退。额外细节忽略。')
+  const fallback = parseSoulMarkdown('', 'Handles **precise** fallback. Ignore extra details.')
   assert.equal(fallback.source, 'specialty')
   assert.equal(fallback.title, null)
-  assert.equal(fallback.summary, '只做 精准 回退。')
+  assert.equal(fallback.summary, 'Handles precise fallback.')
 
-  const tempRoot = mkdtempSync(join(tmpdir(), 'orca-soul-test-'))
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-soul-test-'))
   try {
     mkdirSync(join(tempRoot, 'demo-bot'), { recursive: true })
-    writeFileSync(join(tempRoot, 'demo-bot', 'SOUL.md'), '# Demo Bot\n\n负责验证 SOUL 一句话定位提取。第二句不展示。')
+    writeFileSync(join(tempRoot, 'demo-bot', 'SOUL.md'), '# Demo Bot\n\nValidates concise SOUL summary extraction. Second sentence omitted.')
 
     const fromDisk = readBotSoul('demo-bot', 'unused', tempRoot)
     assert.equal(fromDisk.source, 'soul_md')
     assert.equal(fromDisk.title, 'Demo Bot')
-    assert.equal(fromDisk.summary, '负责验证 SOUL 一句话定位提取。')
+    assert.equal(fromDisk.summary, 'Validates concise SOUL summary extraction.')
 
     // Path traversal folder must be rejected and safely fall back
     const unsafe = readBotSoul('../etc', 'safe fallback', tempRoot)
@@ -791,10 +873,9 @@ test('parseSoulMarkdown and readBotSoul extract concise one-sentence positioning
 })
 
 test('loadBotAvatar encodes upload PNG, bundled mascot, emoji, and cleanly falls back when missing', async () => {
-  const tempRoot = mkdtempSync(join(tmpdir(), 'orca-avatar-test-'))
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-avatar-test-'))
   const botsDir = join(tempRoot, 'bots')
   const mascotDir = join(tempRoot, 'mascots')
-  // Valid 1x1 transparent PNG
   const tinyPng = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
     'base64'
@@ -834,15 +915,16 @@ test('switcher.openBotHome routes bot home jump requests and validates params', 
   )
 
   const res = await worker.request('switcher.openBotHome', {
-    botName: 'team - ops',
-    homeChatId: 'home-chat-9'
+    botName: 'ops-bot',
+    homeChatId: 'home-chat-4',
+    locale: 'en-US'
   })
   assertStrictJsonValue(res, 'openBotHome')
-  assert.deepEqual(res, { opened: true, mode: 'home_chat', botName: 'team - ops' })
-  assert.deepEqual(fake.openedBotHomes, [{ botName: 'team - ops', homeChatId: 'home-chat-9' }])
+  assert.deepEqual(res, { opened: true, mode: 'home_chat', botName: 'ops-bot' })
+  assert.deepEqual(fake.openedBotHomes, [{ botName: 'ops-bot', homeChatId: 'home-chat-4' }])
 
   await assert.rejects(
-    () => worker.request('switcher.openBotHome', { botName: '   ' }),
+    () => worker.request('switcher.openBotHome', { botName: '   ', locale: 'en-US' }),
     (err: unknown) => (err as { code?: string })?.code === 'invalid_params'
   )
 
@@ -887,14 +969,14 @@ test('buildSessionToBotMap maps direct chats, folder workspaces, and dispatches 
   const bots = [
     {
       id: 'bot-a',
-      name: 'team - dev',
+      name: 'dev-bot',
       agent: 'antigravity',
       folderWorkspaceId: 'fw-dev',
       chatSessionId: 'chat-home-dev'
     },
     {
       id: 'bot-b',
-      name: 'team - qa',
+      name: 'qa-bot',
       agent: 'codex',
       folderWorkspaceId: 'fw-qa',
       chatSessionId: 'chat-home-qa'
@@ -902,28 +984,24 @@ test('buildSessionToBotMap maps direct chats, folder workspaces, and dispatches 
   ]
 
   const sessionRows = [
-    // 1. Direct home chat for bot-a
     {
       session_id: 'chat-home-dev',
       workspace_id: null,
       provider: 'antigravity',
       handle_chain: JSON.stringify([{ handle: { agent: 'antigravity', nativeId: 'agy-home-1' } }])
     },
-    // 2. Secondary chat inside bot-a's folder workspace
     {
       session_id: 'chat-sub-dev',
       workspace_id: 'folder:fw-dev',
       provider: 'antigravity',
       handle_chain: JSON.stringify([{ handle: { agent: 'antigravity', nativeId: 'agy-sub-1' } }])
     },
-    // 3. Dispatched worker attributed to bot-b via bot_work
     {
       session_id: 'worker-qa-1',
       workspace_id: null,
       provider: 'codex',
       handle_chain: JSON.stringify([{ handle: { agent: 'codex', threadId: 'codex-thread-qa' } }])
     },
-    // 4. Dispatched worker attributed to bot-a via creator_orca_session_id
     {
       session_id: 'worker-dev-child',
       workspace_id: null,
@@ -932,14 +1010,12 @@ test('buildSessionToBotMap maps direct chats, folder workspaces, and dispatches 
         { handle: { agent: 'pi', sessionId: '2026-12-30_11111111-2222-3333-4444-555555555555.jsonl' } }
       ])
     },
-    // 5. Unowned personal session (must NOT be mapped)
     {
       session_id: 'personal-chat',
       workspace_id: null,
       provider: 'antigravity',
       handle_chain: JSON.stringify([{ handle: { agent: 'antigravity', nativeId: 'agy-personal' } }])
     },
-    // 6. Ambiguous native session shared by two bots (must NOT be mapped)
     {
       session_id: 'chat-home-qa',
       workspace_id: 'folder:fw-qa',
@@ -973,7 +1049,6 @@ test('token transcript parsers deduplicate steps/pairs and filter strictly to to
   const startMs = Date.parse('2026-12-30T00:00:00Z')
   const endMs = Date.parse('2026-12-30T23:59:59Z')
 
-  // Antigravity: partial step overwrite + yesterday exclusion + cache_read accounting
   const agyJsonl = [
     JSON.stringify({ source: 'MODEL', step_index: 1, created_at: '2026-12-29T23:59:00Z', input_tokens: 9999, output_tokens: 100, cache_read_tokens: 0 }),
     JSON.stringify({ source: 'MODEL', step_index: 2, created_at: '2026-12-30T05:00:00Z', input_tokens: 1000, output_tokens: 50, cache_read_tokens: 4000 }),
@@ -986,7 +1061,6 @@ test('token transcript parsers deduplicate steps/pairs and filter strictly to to
   assert.equal(agyEvents[0]!.output, 200)
   assert.equal(agyEvents[0]!.cacheRead, 4000)
 
-  // Codex: complementary token_usage_record + event_msg:token_count pair must NOT double-count
   const codexJsonl = [
     JSON.stringify({ timestamp: '2026-12-30T01:00:00Z', type: 'session_meta', payload: { id: 'codex-1' } }),
     JSON.stringify({ timestamp: '2026-12-30T01:00:01Z', type: 'turn_context', payload: { turn_id: 'turn-1' } }),
@@ -1031,7 +1105,6 @@ test('token transcript parsers deduplicate steps/pairs and filter strictly to to
   assert.equal(codexEvents[1]!.input, 4000)
   assert.equal(codexEvents[1]!.output, 300)
 
-  // Claude: streaming chunks with same message id + requestId deduplicate to latest
   const claudeJsonl = [
     JSON.stringify({
       type: 'assistant',
@@ -1053,7 +1126,6 @@ test('token transcript parsers deduplicate steps/pairs and filter strictly to to
   assert.equal(claudeEvents[0]!.input, 650)
   assert.equal(claudeEvents[0]!.output, 80)
 
-  // Pi: assistant message usage parsed cleanly
   const piJsonl = [
     JSON.stringify({ type: 'session', id: 'pi-uuid-1', timestamp: '2026-12-30T03:00:00Z' }),
     JSON.stringify({
@@ -1072,7 +1144,7 @@ test('token transcript parsers deduplicate steps/pairs and filter strictly to to
 
 test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite and marks unsupported engines unavailable', async () => {
   clearBotTokenFileCache()
-  const tempRoot = mkdtempSync(join(tmpdir(), 'orca-tokens-e2e-'))
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-tokens-e2e-'))
   const fakeHome = join(tempRoot, 'home')
   const fakeAppData = join(tempRoot, 'orca')
   mkdirSync(fakeHome, { recursive: true })
@@ -1102,7 +1174,6 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
        INSERT INTO agent_session_records VALUES ('s2', '${recCodex.replace(/'/g, "''")}');`
     ])
 
-    // Write AGY transcript in a 32-hex slot
     const agyDir = join(
       fakeAppData,
       'agy-sessions',
@@ -1125,7 +1196,6 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
       }) + '\n'
     )
 
-    // Write Codex rollout
     const codexDir = join(fakeHome, '.codex', 'sessions', '2026', '12', '30')
     mkdirSync(codexDir, { recursive: true })
     writeFileSync(
@@ -1145,17 +1215,17 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
 
     const { byBotId, warnings } = await collectBotTodayTokens(
       [
-        { id: 'bot-1', name: 'team - dev', agent: 'antigravity', folderWorkspaceId: 'fw-1', chatSessionId: null },
-        { id: 'bot-2', name: 'team - idle', agent: 'antigravity', folderWorkspaceId: 'fw-2', chatSessionId: null },
-        { id: 'bot-3', name: 'team - custom', agent: 'opencode', folderWorkspaceId: 'fw-3', chatSessionId: null }
+        { id: 'bot-1', name: 'dev-bot', agent: 'antigravity', folderWorkspaceId: 'fw-1', chatSessionId: null },
+        { id: 'bot-2', name: 'idle-bot', agent: 'antigravity', folderWorkspaceId: 'fw-2', chatSessionId: null },
+        { id: 'bot-3', name: 'custom-bot', agent: 'opencode', folderWorkspaceId: 'fw-3', chatSessionId: null }
       ],
-      { appDataDir: fakeAppData, homeDir: fakeHome, now, sqliteBin, disableCache: true }
+      { appDataDir: fakeAppData, homeDir: fakeHome, now, sqliteBin, disableCache: true, locale: 'en' }
     )
 
     assert.equal(warnings.length, 0)
     const b1 = byBotId.get('bot-1')!
     assert.equal(b1.status, 'ok')
-    assert.equal(b1.total, 12800) // (1000+9000+500) + (2000+300)
+    assert.equal(b1.total, 12800)
     assert.equal(b1.input, 12000)
     assert.equal(b1.output, 800)
     assert.equal(b1.calls, 2)
@@ -1172,15 +1242,19 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
   }
 })
 
-test('panel HTML implements stripped model labels, today token column, and 380ms/150ms buffered Bot quick card', () => {
+test('panel HTML implements ModelDeck branding, bilingual i18n following Orca locale, persistent Today token column, and 380ms/150ms buffered quick card', () => {
   const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
+  assert.match(html, /<h1 class="title">ModelDeck<\/h1>/)
+  assert.match(html, /window\.orca\.locale/)
+  assert.match(html, /const I18N = \{/)
+  assert.match(html, /thTodayTokens: 'Today'/)
+  assert.match(html, /thTodayTokens: '今日 Token'/)
   assert.match(html, /class="live-model-name"/)
   assert.match(html, /class="effort-meter lv-/)
   assert.match(html, /class="bot-avatar-wrap"/)
   assert.match(html, /class="bot-status-dot/)
   assert.match(html, /tokenCell\.className = 'token-cell'/)
   assert.match(html, /class="token-val/)
-  assert.match(html, /今日 Token/)
   assert.match(html, /function stripModelBrandPrefix\(/)
   assert.match(html, /function formatCompactTokens\(/)
   assert.match(html, new RegExp(`BOT_CARD_OPEN_DELAY_MS\\s*=\\s*${HOVER_CARD_OPEN_DELAY_MS}`))

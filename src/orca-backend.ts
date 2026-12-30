@@ -8,8 +8,13 @@ import {
   querySqliteRawReadOnly,
   type BotAttributionInput
 } from './bot-tokens.ts'
+import {
+  formatUsageWindowLabel,
+  getWorkerStrings,
+  type UiLocale
+} from './i18n.ts'
 import { extractOneLineSoulSummary } from './model-display.ts'
-import { KNOWN_BOT_TAGS, sortBots } from './presets.ts'
+import { sortBots } from './presets.ts'
 import type {
   BotConfig,
   BotInfo,
@@ -34,12 +39,13 @@ export type ProfileBotLaunch = {
 }
 
 export interface OrcaBackend {
-  listBots(): Promise<{ bots: BotInfo[]; warnings: string[] }>
-  listCatalog(): Promise<{ engines: EngineCatalogEntry[]; warnings: string[] }>
-  listUsage(): Promise<{ usage: Record<string, EngineUsage>; warnings: string[] }>
+  listBots(locale?: UiLocale): Promise<{ bots: BotInfo[]; warnings: string[] }>
+  listCatalog(locale?: UiLocale): Promise<{ engines: EngineCatalogEntry[]; warnings: string[] }>
+  listUsage(locale?: UiLocale): Promise<{ usage: Record<string, EngineUsage>; warnings: string[] }>
   setBotConfig(botName: string, target: BotConfig, previous?: BotConfig): Promise<void>
   openBotHome(botName: string, homeChatId?: string | null): Promise<{ opened: boolean; mode: 'home_chat' | 'new_window' }>
   openPanel(panelId: string): Promise<void>
+  readOrcaUiLanguage?(): Promise<string | null>
 }
 
 type ExecResult = { stdout: string; stderr: string }
@@ -340,30 +346,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseJsonResponse(raw: string): Record<string, unknown> {
+function parseJsonResponse(raw: string, locale: UiLocale = 'en'): Record<string, unknown> {
+  const s = getWorkerStrings(locale)
   const trimmed = raw.trim()
   if (!trimmed) {
-    throw new Error('Orca CLI 返回空响应')
+    throw new Error(s.errEmptyCliResponse)
   }
   const parsed: unknown = JSON.parse(trimmed)
   if (!isRecord(parsed)) {
-    throw new Error('Orca CLI 返回非对象 JSON')
+    throw new Error(s.errInvalidCliJson)
   }
   if (parsed.ok === false) {
     const errObj = isRecord(parsed.error) ? parsed.error : null
     const msg =
       (errObj && typeof errObj.message === 'string' && errObj.message) ||
-      'Orca CLI 执行失败'
+      s.errCliFailed
     throw new Error(msg)
   }
   return parsed
 }
 
-async function runOrcaJson(args: readonly string[], timeoutMs = 20000): Promise<unknown> {
+async function runOrcaJson(
+  args: readonly string[],
+  timeoutMs = 20000,
+  locale: UiLocale = 'en'
+): Promise<unknown> {
   const bin = resolveOrcaBin()
   try {
     const { stdout } = await execFileAsync(bin, args, timeoutMs)
-    const parsed = parseJsonResponse(stdout)
+    const parsed = parseJsonResponse(stdout, locale)
     return parsed.result
   } catch (error) {
     const err = error as Error & { stdout?: string; stderr?: string }
@@ -384,8 +395,27 @@ async function runOrcaJson(args: readonly string[], timeoutMs = 20000): Promise<
   }
 }
 
-export async function readProfileBotLaunchesFromDb(
+export async function readOrcaUiLanguageFromDb(
   dbPath: string = resolveActiveProfileDbPath()
+): Promise<string | null> {
+  if (!existsSync(dbPath)) return null
+  try {
+    const stdout = await querySqliteRawReadOnly(
+      resolveSqliteBin(),
+      dbPath,
+      "SELECT json_extract(payload, '$.uiLanguage') FROM profile_state_documents WHERE domain = 'settings';",
+      false
+    )
+    const val = stdout.trim()
+    return val ? val : null
+  } catch {
+    return null
+  }
+}
+
+export async function readProfileBotLaunchesFromDb(
+  dbPath: string = resolveActiveProfileDbPath(),
+  locale: UiLocale = 'en'
 ): Promise<{
   byId: Map<string, ProfileBotLaunch>
   byName: Map<string, ProfileBotLaunch>
@@ -393,12 +423,13 @@ export async function readProfileBotLaunchesFromDb(
 }> {
   const byId = new Map<string, ProfileBotLaunch>()
   const byName = new Map<string, ProfileBotLaunch>()
+  const s = getWorkerStrings(locale)
 
   if (!existsSync(dbPath)) {
     return {
       byId,
       byName,
-      warning: `未找到 Orca profile 数据库，无法读取 Bot 默认模型与推理等级（${dbPath}）`
+      warning: s.warnMissingProfileDb(dbPath)
     }
   }
 
@@ -459,7 +490,7 @@ export async function readProfileBotLaunchesFromDb(
     return {
       byId,
       byName,
-      warning: `只读读取 profile-state.db 失败，已降级仅显示 Bot 引擎（${msg}）`
+      warning: s.warnReadProfileDbFailed(msg)
     }
   }
 }
@@ -488,28 +519,11 @@ export function formatPlanType(planType: unknown): string | null {
   return raw.charAt(0).toUpperCase() + raw.slice(1)
 }
 
-function buildWindowLabel(id: string, name: string | null, windowMinutes: number | null): {
-  label: string
-  shortLabel: string
-} {
-  if (id === 'gemini-weekly') return { label: 'Gemini 周额度', shortLabel: 'Gemini 周' }
-  if (id === 'gemini-5h') return { label: 'Gemini 5小时', shortLabel: 'Gemini 5h' }
-  if (id === '3p-weekly') return { label: 'Claude/GPT 周额度', shortLabel: '3P 周' }
-  if (id === '3p-5h') return { label: 'Claude/GPT 5小时', shortLabel: '3P 5h' }
-  if (id === 'weekly') return { label: '周额度', shortLabel: '周' }
-  if (id === 'monthly') return { label: '月额度', shortLabel: '月' }
-  if (id === 'session') {
-    const hours = windowMinutes && windowMinutes >= 60 ? Math.round(windowMinutes / 60) : null
-    return {
-      label: hours ? `${hours}小时会话` : '会话额度',
-      shortLabel: hours ? `${hours}h` : '会话'
-    }
-  }
-  const fallback = name || id
-  return { label: fallback, shortLabel: fallback.slice(0, 12) }
-}
-
-function parseUsageWindow(id: string, raw: unknown): UsageWindow | null {
+function parseUsageWindow(
+  id: string,
+  raw: unknown,
+  locale: UiLocale = 'en'
+): UsageWindow | null {
   if (!isRecord(raw)) return null
   if (typeof raw.usedPercent !== 'number' || !Number.isFinite(raw.usedPercent)) return null
   const usedPercent = Math.max(0, Math.min(100, Math.round(raw.usedPercent)))
@@ -525,7 +539,7 @@ function parseUsageWindow(id: string, raw: unknown): UsageWindow | null {
       ? raw.resetDescription.trim()
       : null
   const rawName = typeof raw.name === 'string' ? raw.name : null
-  const { label, shortLabel } = buildWindowLabel(id, rawName, windowMinutes)
+  const { label, shortLabel } = formatUsageWindowLabel(id, rawName, windowMinutes, locale)
 
   return {
     id,
@@ -539,7 +553,10 @@ function parseUsageWindow(id: string, raw: unknown): UsageWindow | null {
   }
 }
 
-export function parseAccountListUsage(result: unknown): Record<string, EngineUsage> {
+export function parseAccountListUsage(
+  result: unknown,
+  locale: UiLocale = 'en'
+): Record<string, EngineUsage> {
   const usageByAgent: Record<string, EngineUsage> = {}
   if (!isRecord(result) || !isRecord(result.rateLimits)) return usageByAgent
 
@@ -557,15 +574,15 @@ export function parseAccountListUsage(result: unknown): Record<string, EngineUsa
       for (const bucket of entry.buckets) {
         if (!isRecord(bucket)) continue
         const bucketId = typeof bucket.id === 'string' ? bucket.id : 'bucket'
-        const parsed = parseUsageWindow(bucketId, bucket)
+        const parsed = parseUsageWindow(bucketId, bucket, locale)
         if (parsed) windows.push(parsed)
       }
     }
 
     if (windows.length === 0) {
-      const weekly = parseUsageWindow('weekly', entry.weekly)
-      const session = parseUsageWindow('session', entry.session)
-      const monthly = parseUsageWindow('monthly', entry.monthly)
+      const weekly = parseUsageWindow('weekly', entry.weekly, locale)
+      const session = parseUsageWindow('session', entry.session, locale)
+      const monthly = parseUsageWindow('monthly', entry.monthly, locale)
       if (weekly) windows.push(weekly)
       if (session) windows.push(session)
       if (monthly) windows.push(monthly)
@@ -695,11 +712,15 @@ export function buildBotSetArgs(
 
 export function createOrcaBackend(): OrcaBackend {
   return {
-    async listBots() {
+    async readOrcaUiLanguage() {
+      return readOrcaUiLanguageFromDb()
+    },
+
+    async listBots(locale: UiLocale = 'en') {
       const warnings: string[] = []
       const [cliResult, dbLaunches] = await Promise.all([
-        runOrcaJson(['bot', 'list', '--json'], 15000),
-        readProfileBotLaunchesFromDb()
+        runOrcaJson(['bot', 'list', '--json'], 15000, locale),
+        readProfileBotLaunchesFromDb(resolveActiveProfileDbPath(), locale)
       ])
       if (dbLaunches.warning) warnings.push(dbLaunches.warning)
 
@@ -725,7 +746,8 @@ export function createOrcaBackend(): OrcaBackend {
       const [tokensRes, botsPartial] = await Promise.all([
         collectBotTodayTokens(attributionInputs, {
           appDataDir: resolveOrcaAppDataDir(),
-          sqliteBin: resolveSqliteBin()
+          sqliteBin: resolveSqliteBin(),
+          locale
         }),
         Promise.all(
           botEntries.map(async (raw) => {
@@ -743,7 +765,7 @@ export function createOrcaBackend(): OrcaBackend {
             return {
               id,
               name,
-              tag: KNOWN_BOT_TAGS[name] ?? '',
+              tag: '',
               paused: Boolean(raw.paused),
               specialty,
               folder,
@@ -777,9 +799,10 @@ export function createOrcaBackend(): OrcaBackend {
       return { bots: sortBots(bots), warnings }
     },
 
-    async listCatalog() {
+    async listCatalog(locale: UiLocale = 'en') {
+      const s = getWorkerStrings(locale)
       const warnings: string[] = []
-      const installedRes = await runOrcaJson(['agent', 'installed', '--json'], 15000)
+      const installedRes = await runOrcaJson(['agent', 'installed', '--json'], 15000, locale)
       const rawAgents =
         isRecord(installedRes) && Array.isArray(installedRes.agents) ? installedRes.agents : []
 
@@ -795,7 +818,8 @@ export function createOrcaBackend(): OrcaBackend {
         installedAgents.map(async (agent) => {
           const modelsRes = await runOrcaJson(
             ['agent', 'models', '--agent', agent.id, '--json'],
-            25000
+            25000,
+            locale
           )
           const rawModels = isRecord(modelsRes) ? modelsRes.models : []
           return {
@@ -816,7 +840,7 @@ export function createOrcaBackend(): OrcaBackend {
         } else {
           const msg =
             outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
-          warnings.push(`加载 ${agent.name} 模型目录失败：${msg}`)
+          warnings.push(s.warnCatalogFailed(agent.name, msg))
           engines.push({
             id: agent.id,
             name: agent.name,
@@ -830,15 +854,16 @@ export function createOrcaBackend(): OrcaBackend {
       return { engines: sortEngines(engines), warnings }
     },
 
-    async listUsage() {
+    async listUsage(locale: UiLocale = 'en') {
+      const s = getWorkerStrings(locale)
       try {
-        const res = await runOrcaJson(['account', 'list', '--json'], 15000)
-        return { usage: parseAccountListUsage(res), warnings: [] }
+        const res = await runOrcaJson(['account', 'list', '--json'], 15000, locale)
+        return { usage: parseAccountListUsage(res, locale), warnings: [] }
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)
         return {
           usage: {},
-          warnings: [`读取引擎用量失败（已自动隐藏用量条）：${msg}`]
+          warnings: [s.warnUsageFailed(msg)]
         }
       }
     },
@@ -877,7 +902,7 @@ export function createOrcaBackend(): OrcaBackend {
     },
 
     async openPanel(panelId) {
-      let pluginKey = 'local.bot-model-switcher'
+      let pluginKey = 'local.model-deck'
       try {
         const res = await runOrcaJson(['plugin', 'list', '--json'], 10000)
         const plugins = isRecord(res) && Array.isArray(res.plugins) ? res.plugins : []
@@ -885,13 +910,13 @@ export function createOrcaBackend(): OrcaBackend {
           (p) =>
             isRecord(p) &&
             typeof p.pluginKey === 'string' &&
-            (p.pluginKey === 'local.bot-model-switcher' || p.pluginKey.endsWith('.bot-model-switcher'))
+            (p.pluginKey === 'local.model-deck' || p.pluginKey.endsWith('.model-deck'))
         )
         if (isRecord(found) && typeof found.pluginKey === 'string') {
           pluginKey = found.pluginKey
         }
       } catch {
-        // Fallback to local.bot-model-switcher
+        // Fallback to local.model-deck
       }
       await runOrcaJson(['plugin', 'open', pluginKey, '--panel', panelId, '--json'], 10000)
     }

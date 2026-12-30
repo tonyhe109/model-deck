@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Bot 模型切换器 · Orca 原生插件</title>
+<title>ModelDeck · Orca Plugin</title>
 <style>
   :root {
     --sw-bg: var(--orca-background, var(--background, #ffffff));
@@ -699,6 +699,13 @@
     border-color: var(--orca-green-border);
     color: var(--orca-green-text);
     background: var(--orca-green-soft);
+  }
+
+  .preset-empty-hint {
+    font-size: 11px;
+    color: var(--sw-muted-fg);
+    opacity: 0.82;
+    white-space: nowrap;
   }
 
   .save-inline {
@@ -2338,17 +2345,17 @@
 </svg>
 
 <div class="shell">
-  <!-- 1. 顶栏：标题 + 当前生效/待切换状态 + 稳定操作组 -->
+  <!-- 1. Topbar: Brand title + live/staged status + stable action group -->
   <header class="topbar">
     <div class="top-left">
-      <h1 class="title">Bot 模型切换器</h1>
+      <h1 class="title">ModelDeck</h1>
       <span class="top-divider" aria-hidden="true"></span>
       <div class="status-line" id="statusLine" aria-live="polite"></div>
     </div>
     <div class="top-right">
-      <button type="button" class="btn btn-ghost-revert" id="revertAllBtn" disabled title="放弃全部未提交修改，还原至当前线上配置">还原</button>
-      <button type="button" class="btn btn-switch idle" id="switchBtn" disabled>已生效</button>
-      <button type="button" class="btn btn-icon" id="refreshBtn" title="刷新全部 Bot 线上状态与引擎用量" aria-label="刷新线上状态">
+      <button type="button" class="btn btn-ghost-revert" id="revertAllBtn" disabled>Revert</button>
+      <button type="button" class="btn btn-switch idle" id="switchBtn" disabled>Synced</button>
+      <button type="button" class="btn btn-icon" id="refreshBtn" title="Refresh bots, quotas & daily tokens" aria-label="Refresh bots, quotas & daily tokens">
         <svg id="refreshIcon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           <path d="M21 3v6h-6" />
@@ -2357,28 +2364,434 @@
     </div>
   </header>
 
-  <!-- 1b. 失败/跳过/告警紧凑反馈条（默认隐藏，不占用首屏高度） -->
+  <!-- 1b. Compact warning/error feedback banner (hidden by default) -->
   <div class="feedback-banner" id="feedbackBanner" role="status" aria-live="polite"></div>
 
-  <!-- 2. 方案预选条（仅载入预览，不直接执行切换）+ 右侧引擎实时用量胶囊 -->
-  <section class="preset-strip" id="presetStrip" aria-label="模型编排方案与引擎用量"></section>
+  <!-- 2. Preset deck strip (preview before apply) + live engine quota pills -->
+  <section class="preset-strip" id="presetStrip" aria-label="Presets and live engine quotas"></section>
 
-  <!-- 3. 智能复用工具条（动态引擎筛选+搜索 ⇄ 批量赋值三合一） -->
-  <section class="smart-bar" id="smartBar" aria-label="筛选与批量赋值"></section>
+  <!-- 3. Smart dual-mode bar (engine filters & search <-> batch assignment) -->
+  <section class="smart-bar" id="smartBar" aria-label="Filter and batch assignment"></section>
 
-  <!-- 4. 清爽 4 列高密度矩阵（9 个 Bot 一屏全览零截断） -->
-  <main class="bot-table" id="botTable" aria-label="Bot 模型配置列表"></main>
+  <!-- 4. High-density 5-column bot matrix (with persistent Today Tokens column) -->
+  <main class="bot-table" id="botTable" aria-label="Bot model configuration matrix"></main>
 </div>
 
-<!-- 全局复用 Orca 原生 1:1 Popover 选择器 -->
-<div class="orca-popover" id="orcaPopover" role="dialog" aria-label="选择模型与推理等级" aria-hidden="true"></div>
+<!-- Shared Orca-native 3-in-1 model & effort popover -->
+<div class="orca-popover" id="orcaPopover" role="dialog" aria-label="Select model and reasoning effort" aria-hidden="true"></div>
 
-<!-- 全局复用悬浮说明 / 图例 / 用量浮层 -->
+<!-- Shared floating tooltip / legend / buffered Bot quick card -->
 <div class="info-tooltip" id="infoTooltip" role="tooltip" aria-hidden="true"></div>
 
 <script>
 (() => {
-  /* ========= 已知引擎与模型视觉增强表（严格动态驱动，未知项自动优雅降级） ========= */
+  /* ========= Bilingual i18n (follows Orca UI locale -> Orca settings -> navigator.language -> en) ========= */
+  function normalizeLocaleTag(tag) {
+    if (typeof tag !== 'string') return null;
+    const cleaned = tag.trim().toLowerCase().replace(/_/g, '-');
+    if (!cleaned || cleaned === 'system' || cleaned === 'auto' || cleaned === 'default') return null;
+    return (cleaned === 'zh' || cleaned.startsWith('zh-')) ? 'zh' : 'en';
+  }
+
+  let workerOrcaUiLanguage = null;
+
+  function detectLocaleInfo() {
+    const frameTag = window.orca && typeof window.orca.locale === 'string' ? window.orca.locale.trim() : '';
+    if (frameTag) {
+      return { locale: normalizeLocaleTag(frameTag) || 'en', source: 'orca_frame', rawTag: frameTag };
+    }
+    const settingNorm = normalizeLocaleTag(workerOrcaUiLanguage);
+    if (settingNorm) {
+      return { locale: settingNorm, source: 'orca_settings', rawTag: String(workerOrcaUiLanguage).trim() };
+    }
+    const navTag =
+      (typeof navigator !== 'undefined' && (navigator.language || (Array.isArray(navigator.languages) && navigator.languages[0]))) || '';
+    if (navTag) {
+      return { locale: normalizeLocaleTag(navTag) || 'en', source: 'navigator', rawTag: navTag };
+    }
+    return { locale: 'en', source: 'default', rawTag: 'en' };
+  }
+
+  function getActiveLocale() {
+    return detectLocaleInfo().locale;
+  }
+
+  function getPanelLocaleTag() {
+    const info = detectLocaleInfo();
+    return info.rawTag || info.locale;
+  }
+
+  const I18N = {
+    en: {
+      docTitle: 'ModelDeck · Orca Plugin',
+      ariaPresetStrip: 'Presets and live engine quotas',
+      ariaSmartBar: 'Filter and batch assignment',
+      ariaBotTable: 'Bot model configuration matrix',
+      ariaPopover: 'Select model and reasoning effort',
+      revertBtn: 'Revert',
+      revertBtnTitle: 'Discard all staged changes and revert to live configuration',
+      refreshBtnTitle: 'Refresh bots, quotas & daily tokens',
+      closeNoticeAria: 'Dismiss notice',
+      loading: 'Loading',
+      loadingEllipsis: 'Loading…',
+      synced: 'Synced',
+      switching: 'Switching…',
+      switchCount: (n) => `Switch · ${n}`,
+      noBotsShort: 'No bots',
+      customHybrid: (summary) => `Hybrid · ${summary}`,
+      customSingle: (summary) => `Custom · ${summary}`,
+      stagedCustom: 'Custom',
+      notConfigured: 'Not configured',
+      autoEffort: 'Auto',
+      defaultModel: 'Default model',
+      livePrefix: 'Live: ',
+      liveTooltip: (name) => `Currently live: ${name}`,
+      stagedLabel: (target) => `Staged: ${target}`,
+      stagedCount: (n) => ` (${n} changed)`,
+      stagedTooltip: (target, n) => `Staged: ${target} (${n} ${n === 1 ? 'change' : 'changes'})`,
+      presetsLabel: 'Presets',
+      presetPreviewTag: 'Preview',
+      presetAppliedTitle: (name, parts) => `Active preset: ${name} (${parts})`,
+      presetLoadTitle: (name) => `Click to preview "${name}" (does not apply immediately)`,
+      presetAppliedDotTitle: 'Active on live bots',
+      presetPreviewDotTitle: 'Previewing preset — click Switch to apply',
+      presetDeleteTitle: 'Delete preset',
+      presetDeleteAria: 'Delete preset',
+      addPresetBtn: '+ Save Preset',
+      presetEmptyHint: 'Save current setup for 1-click reuse',
+      presetNamePlaceholder: 'Preset name…',
+      saveBtn: 'Save',
+      overwriteBtn: 'Overwrite',
+      cancelBtn: 'Cancel',
+      dupPresetWarn: 'Will overwrite existing preset',
+      presetSaved: (name) => `Saved preset "${name}"`,
+      presetOverwritten: (name) => `Updated preset "${name}"`,
+      presetDeleted: (name) => `Deleted preset "${name}"`,
+      presetSaveFailed: 'Failed to save preset',
+      presetDeleteFailed: 'Failed to delete preset',
+      presetSkippedTitle: (name, count) =>
+        `Preset "${name}" does not cover ${count} new ${count === 1 ? 'bot' : 'bots'}; kept current config`,
+      presetSkippedDetail: (names) => `Skipped: ${names.join(', ')}`,
+      selectedCount: (n) => `${n} selected`,
+      invertSel: 'Invert',
+      clearSel: 'Clear',
+      batchTriggerAria: 'Select model and reasoning effort for batch assignment',
+      batchAssignBtn: (n) => `Assign (${n})`,
+      filterAll: 'All',
+      filterChanged: 'Changed',
+      quickSelectEngine: (shortName) => `Select ${shortName}`,
+      searchPlaceholder: 'Search bots or models…',
+      searchAria: 'Search bots or models',
+      clearSearchAria: 'Clear search',
+      thSelectAllAria: 'Select all visible bots',
+      thBot: 'Bot',
+      thTodayTokens: 'Today',
+      thTodayTokensTitle: 'Total tokens consumed by each bot since local midnight (00:00)',
+      thLive: 'Live',
+      thLiveLegendAria: 'Show live model & effort legend',
+      thTarget: 'Target',
+      loadingBots: 'Loading local bots and model catalogs…',
+      noBotsFound: 'No local Orca bots found',
+      noMatchingBots: 'No matching bots',
+      resetFilters: 'Reset filters',
+      statusRunning: 'Running',
+      statusPaused: 'Paused',
+      statusRunningPill: '● Running',
+      statusPausedPill: '⏸ Paused',
+      selectBotAria: (name) => `Select ${name}`,
+      botIdentityAria: (name, tag, paused) =>
+        `${name}${tag ? ' ' + tag : ''}, ${paused ? 'Paused' : 'Running'}, hover for quick card`,
+      jumpHomeTitle: (name) => `Open "${name}" home`,
+      jumpHomeAria: (name) => `Open ${name} home`,
+      jumpHomeOk: (name) => `Opened "${name}" home`,
+      jumpHomeFailed: (name) => `Failed to open "${name}" home`,
+      tokenCellAria: (name, val) => `${name} today's tokens: ${val}`,
+      liveCellAria: (cfg) => `Live: ${cfg}`,
+      targetTriggerAria: (name, cfg) => `Choose model and reasoning effort for ${name}, currently ${cfg}`,
+      revertRowTitle: (name, cfg) => `Revert "${name}" to live config (${cfg})`,
+      revertRowAria: (name) => `Revert ${name}`,
+      qcardNoPositioning: 'No description yet',
+      qcardTodayTokens: "Today's Tokens",
+      qcardTokenUnavailable: 'No data available',
+      qcardTokenZero: 'No usage today',
+      qcardTokenInOut: (inp, out) => `In ${inp} · Out ${out}`,
+      qcardActiveChats: 'Active Chats',
+      qcardChatsVal: (n) => `${n} ${n === 1 ? 'chat' : 'chats'}`,
+      qcardCallsToday: (n) => `${n} ${n === 1 ? 'call' : 'calls'} today`,
+      qcardDispatchPaused: 'Dispatch paused',
+      qcardHomeReady: 'Home ready',
+      qcardLiveConfig: 'Live Config',
+      tipTokenTitle: (name) => `${name} today's tokens:`,
+      tipTokenUnavailableDesc: 'Local session logs for this engine do not record token metrics or index is unavailable.',
+      tipTokenZeroDesc: 'No calls recorded since local midnight (00:00).',
+      tipTokenBreakdown: (inp, cacheRead, out, calls, srcs) => {
+        const cacheNote = cacheRead ? ` (${cacheRead} cached)` : '';
+        const srcNote = srcs ? ` · ${srcs}` : '';
+        return `In ${inp}${cacheNote} · Out ${out} · ${calls} ${calls === 1 ? 'call' : 'calls'}${srcNote}`;
+      },
+      tipLiveLabel: 'Live:',
+      tipStagedLabel: 'Staged:',
+      tipNoUsage: 'No quota data',
+      tipUsageUsed: (pct) => `${pct}% used`,
+      tipUsageLeft: (pct) => `${pct}% left`,
+      tipResetIn: (cd, desc) => `Resets in ${cd}${desc ? ` (${desc})` : ''}`,
+      tipNoResetTime: 'No reset time',
+      usageGroupAria: 'Live engine quotas and reset countdowns',
+      usagePillAria: (name, plan, winLabel, used, rem, cd) =>
+        `${name}${plan ? ' ' + plan : ''} ${winLabel}: ${used}% used, ${rem}% left${cd ? ', resets in ' + cd : ''}`,
+      cdSoon: 'soon',
+      cdDaysCompact: (d, h) => `${d}d${h}h`,
+      cdDaysFull: (d, h) => `${d}d ${h}h`,
+      cdHoursCompact: (h, m) => `${h}h${m}m`,
+      cdHoursFull: (h, m) => `${h}h ${m}m`,
+      cdMinsCompact: (m) => `${m}m`,
+      cdMinsFull: (m) => `${m}m`,
+      legendTitle: 'Live Config · Model & Effort Legend',
+      legendDesc: 'Shows engine logo and compact model name (hover for full name), paired with a color-coded effort meter:',
+      legendLow: '1 bar · Slate · Fast & lightweight',
+      legendMed: '2 bars · Green · Balanced default',
+      legendHigh: '3 bars · Amber · Deep reasoning',
+      legendExtra: '4 bars · Violet · Extra High / Max',
+      legendAutoName: 'Auto',
+      legendAutoNote: 'Dashed · Managed by model',
+      popAutoEffort: 'Auto reasoning (managed by model)',
+      popEffortAria: 'Reasoning effort',
+      popSearchPlaceholder: 'Search all models and agents…',
+      popClearSearchTitle: 'Clear search',
+      popRefreshTitle: 'Sync latest model catalogs & quotas from Orca',
+      popRefreshAria: 'Refresh model catalog',
+      popSynced: (engines, models) => `✓ Synced from Orca · ${engines} ${engines === 1 ? 'engine' : 'engines'}, ${models} models`,
+      popSyncFailed: (msg) => `Sync failed: ${msg}`,
+      popRailAria: 'Switch installed engine',
+      popLoadFailed: (err) => `Load failed: ${err}`,
+      popNoModels: 'No matching models',
+      partialFallbackTitle: 'Partial data fallback',
+      syncedNotice: (n) => `Synced ${n} ${n === 1 ? 'bot' : 'bots'} & live quotas`,
+      loadFailedTitle: 'Failed to load bot status',
+      switchPartialTitle: (ok, fail) => `Partially switched: ${ok} succeeded, ${fail} failed`,
+      switchItemFallbackErr: 'Switch failed',
+      switchPresetOk: (preset, ok) => `Switched to ${preset} (${ok})`,
+      switchCustomOk: (ok) => `Updated ${ok} ${ok === 1 ? 'bot' : 'bots'}`,
+      switchFailedTitle: 'Failed to apply changes',
+      listSep: '; '
+    },
+    zh: {
+      docTitle: 'ModelDeck · Orca 插件',
+      ariaPresetStrip: '模型编排方案与引擎用量',
+      ariaSmartBar: '筛选与批量赋值',
+      ariaBotTable: 'Bot 模型配置列表',
+      ariaPopover: '选择模型与推理等级',
+      revertBtn: '还原',
+      revertBtnTitle: '放弃全部未提交修改，还原至当前线上配置',
+      refreshBtnTitle: '刷新全部 Bot 线上状态、引擎用量与今日 Token',
+      closeNoticeAria: '关闭提示',
+      loading: '加载中',
+      loadingEllipsis: '加载中…',
+      synced: '已生效',
+      switching: '切换中…',
+      switchCount: (n) => `切换 · ${n} 项`,
+      noBotsShort: '暂无 Bot',
+      customHybrid: (summary) => `自定义混合 · ${summary}`,
+      customSingle: (summary) => `自定义 · ${summary}`,
+      stagedCustom: '自定义',
+      notConfigured: '未配置',
+      autoEffort: '自动',
+      defaultModel: '默认模型',
+      livePrefix: '当前生效：',
+      liveTooltip: (name) => `当前线上生效：${name}`,
+      stagedLabel: (target) => `待切换：${target}`,
+      stagedCount: (n) => `（${n} 项变更）`,
+      stagedTooltip: (target, n) => `待切换：${target}（${n} 项变更）`,
+      presetsLabel: '方案',
+      presetPreviewTag: '预览',
+      presetAppliedTitle: (name, parts) => `当前线上生效方案：${name}（${parts}）`,
+      presetLoadTitle: (name) => `点击载入预览「${name}」（不会立即切换线上）`,
+      presetAppliedDotTitle: '当前线上生效',
+      presetPreviewDotTitle: '已预选预览，点击右上角切换生效',
+      presetDeleteTitle: '删除此自定义方案',
+      presetDeleteAria: '删除方案',
+      addPresetBtn: '+ 存为方案',
+      presetEmptyHint: '一键保存当前编排，随时复用',
+      presetNamePlaceholder: '输入方案名称…',
+      saveBtn: '保存',
+      overwriteBtn: '覆盖',
+      cancelBtn: '取消',
+      dupPresetWarn: '将覆盖同名方案',
+      presetSaved: (name) => `已保存方案「${name}」`,
+      presetOverwritten: (name) => `已覆盖方案「${name}」`,
+      presetDeleted: (name) => `已删除方案「${name}」`,
+      presetSaveFailed: '保存方案失败',
+      presetDeleteFailed: '删除方案失败',
+      presetSkippedTitle: (name, count) => `方案「${name}」未收录 ${count} 个新 Bot，已保留原配置`,
+      presetSkippedDetail: (names) => `跳过：${names.join('、')}`,
+      selectedCount: (n) => `已选 ${n} 个`,
+      invertSel: '反选',
+      clearSel: '清空',
+      batchTriggerAria: '选择批量赋值的模型与推理等级',
+      batchAssignBtn: (n) => `赋给已选 (${n})`,
+      filterAll: '全部',
+      filterChanged: '变更',
+      quickSelectEngine: (shortName) => `选 ${shortName}`,
+      searchPlaceholder: '搜索 Bot 或模型…',
+      searchAria: '搜索 Bot 或模型',
+      clearSearchAria: '清空搜索',
+      thSelectAllAria: '全选当前列表',
+      thBot: 'Bot',
+      thTodayTokens: '今日 Token',
+      thTodayTokensTitle: '本地时区今日 00:00 至今该 Bot 的累计 Token 消耗',
+      thLive: '当前线上',
+      thLiveLegendAria: '查看当前线上推理等级图例',
+      thTarget: '目标配置',
+      loadingBots: '正在读取本机 Bot 配置与引擎目录…',
+      noBotsFound: '本机暂未检测到 Orca Bot',
+      noMatchingBots: '当前筛选条件下暂无匹配 Bot',
+      resetFilters: '重置筛选',
+      statusRunning: '运行中',
+      statusPaused: '已暂停',
+      statusRunningPill: '● 运行中',
+      statusPausedPill: '⏸ 已暂停',
+      selectBotAria: (name) => `勾选 ${name}`,
+      botIdentityAria: (name, tag, paused) =>
+        `${name}${tag ? ' ' + tag : ''}，${paused ? '已暂停' : '运行中'}，悬停查看速览卡`,
+      jumpHomeTitle: (name) => `一键跳转到「${name}」主页`,
+      jumpHomeAria: (name) => `一键跳转到 ${name} 主页`,
+      jumpHomeOk: (name) => `已跳转到「${name}」主页`,
+      jumpHomeFailed: (name) => `跳转「${name}」主页失败`,
+      tokenCellAria: (name, val) => `${name} 今日 Token：${val}`,
+      liveCellAria: (cfg) => `当前线上：${cfg}`,
+      targetTriggerAria: (name, cfg) => `为 ${name} 选择模型与推理等级，当前为 ${cfg}`,
+      revertRowTitle: (name, cfg) => `仅还原「${name}」为当前线上配置（${cfg}）`,
+      revertRowAria: (name) => `还原 ${name}`,
+      qcardNoPositioning: '暂无定位说明',
+      qcardTodayTokens: '今日 Token',
+      qcardTokenUnavailable: '暂未采集到数据',
+      qcardTokenZero: '今日暂无消耗',
+      qcardTokenInOut: (inp, out) => `入 ${inp} · 出 ${out}`,
+      qcardActiveChats: '活跃会话',
+      qcardChatsVal: (n) => `${n} 个会话`,
+      qcardCallsToday: (n) => `今日 ${n} 次调用`,
+      qcardDispatchPaused: '已暂停调度',
+      qcardHomeReady: '主页已就绪',
+      qcardLiveConfig: '当前配置',
+      tipTokenTitle: (name) => `${name} 今日 Token：`,
+      tipTokenUnavailableDesc: '当前引擎本地会话暂未记录 Token 明细或索引不可读',
+      tipTokenZeroDesc: '本地时区今日 00:00 至今暂无调用记录',
+      tipTokenBreakdown: (inp, cacheRead, out, calls, srcs) => {
+        const cacheNote = cacheRead ? `（含缓存 ${cacheRead}）` : '';
+        const srcNote = srcs ? ` · ${srcs}` : '';
+        return `输入 ${inp}${cacheNote} · 输出 ${out} · ${calls} 次调用${srcNote}`;
+      },
+      tipLiveLabel: '当前线上：',
+      tipStagedLabel: '待切换：',
+      tipNoUsage: '暂无用量数据',
+      tipUsageUsed: (pct) => `已用 ${pct}%`,
+      tipUsageLeft: (pct) => `余 ${pct}%`,
+      tipResetIn: (cd, desc) => `${cd}后重置${desc ? ` (${desc})` : ''}`,
+      tipNoResetTime: '无重置时间',
+      usageGroupAria: '各引擎当前用量与重置倒计时',
+      usagePillAria: (name, plan, winLabel, used, rem, cd) =>
+        `${name}${plan ? ' ' + plan : ''} ${winLabel} 已用 ${used}%，剩余 ${rem}%${cd ? '，' + cd + '后重置' : ''}`,
+      cdSoon: '即将重置',
+      cdDaysCompact: (d, h) => `${d}天${h}h`,
+      cdDaysFull: (d, h) => `${d}天 ${h}小时`,
+      cdHoursCompact: (h, m) => `${h}h${m}m`,
+      cdHoursFull: (h, m) => `${h}小时 ${m}分`,
+      cdMinsCompact: (m) => `${m}m`,
+      cdMinsFull: (m) => `${m}分钟`,
+      legendTitle: '当前线上 · 模型简名与推理等级图例',
+      legendDesc: '左侧显示引擎 Logo 与去前缀模型名（悬停可查看完整引擎与模型全称），右侧以语义色阶分段能量胶囊直观区分推理强度：',
+      legendLow: '1 格 · 灰蓝 · 轻快低推理',
+      legendMed: '2 格 · 森林绿 · 标准平衡',
+      legendHigh: '3 格 · 琥珀橙 · 深度高推理',
+      legendExtra: '4 格 · 靛紫 · 极高 / Max',
+      legendAutoName: '自动',
+      legendAutoNote: '虚线胶囊 · 由模型默认决定',
+      popAutoEffort: '自动推理（无需手动设定等级）',
+      popEffortAria: '推理等级',
+      popSearchPlaceholder: '搜索所有模型和智能体...',
+      popClearSearchTitle: '清空搜索',
+      popRefreshTitle: '从 Orca 同步最新引擎目录与用量',
+      popRefreshAria: '刷新模型目录',
+      popSynced: (engines, models) => `✓ 已从 Orca 同步目录 · ${engines} 个引擎 ${models} 款模型`,
+      popSyncFailed: (msg) => `同步失败：${msg}`,
+      popRailAria: '切换已集成引擎',
+      popLoadFailed: (err) => `加载失败：${err}`,
+      popNoModels: '未找到匹配模型',
+      partialFallbackTitle: '部分数据读取降级',
+      syncedNotice: (n) => `已同步 ${n} 个 Bot 线上状态与用量`,
+      loadFailedTitle: '读取 Bot 状态失败',
+      switchPartialTitle: (ok, fail) => `切换部分完成：成功 ${ok} 项，失败 ${fail} 项`,
+      switchItemFallbackErr: '切换失败',
+      switchPresetOk: (preset, ok) => `已切换至 ${preset}（${ok} 项）`,
+      switchCustomOk: (ok) => `已切换 ${ok} 项配置`,
+      switchFailedTitle: '执行切换失败',
+      listSep: '；'
+    }
+  };
+
+  function L() {
+    return I18N[getActiveLocale()] || I18N.en;
+  }
+
+  function localizeUsageWindow(w) {
+    const loc = getActiveLocale();
+    const id = w && w.id ? w.id : '';
+    const mins = w && typeof w.windowMinutes === 'number' ? w.windowMinutes : null;
+    if (loc === 'zh') {
+      if (id === 'gemini-weekly') return { label: 'Gemini 周额度', shortLabel: 'Gemini 周' };
+      if (id === 'gemini-5h') return { label: 'Gemini 5小时', shortLabel: 'Gemini 5h' };
+      if (id === '3p-weekly') return { label: 'Claude/GPT 周额度', shortLabel: '3P 周' };
+      if (id === '3p-5h') return { label: 'Claude/GPT 5小时', shortLabel: '3P 5h' };
+      if (id === 'weekly') return { label: '周额度', shortLabel: '周' };
+      if (id === 'monthly') return { label: '月额度', shortLabel: '月' };
+      if (id === 'session') {
+        const hours = mins && mins >= 60 ? Math.round(mins / 60) : null;
+        return { label: hours ? `${hours}小时会话` : '会话额度', shortLabel: hours ? `${hours}h` : '会话' };
+      }
+    } else {
+      if (id === 'gemini-weekly') return { label: 'Gemini Weekly', shortLabel: 'Gemini 7d' };
+      if (id === 'gemini-5h') return { label: 'Gemini 5h', shortLabel: 'Gemini 5h' };
+      if (id === '3p-weekly') return { label: 'Claude/GPT Weekly', shortLabel: '3P 7d' };
+      if (id === '3p-5h') return { label: 'Claude/GPT 5h', shortLabel: '3P 5h' };
+      if (id === 'weekly') return { label: 'Weekly Quota', shortLabel: '7d' };
+      if (id === 'monthly') return { label: 'Monthly Quota', shortLabel: '30d' };
+      if (id === 'session') {
+        const hours = mins && mins >= 60 ? Math.round(mins / 60) : null;
+        return { label: hours ? `${hours}h Session` : 'Session Quota', shortLabel: hours ? `${hours}h` : 'Session' };
+      }
+    }
+    return {
+      label: (w && w.label) || id,
+      shortLabel: (w && w.shortLabel) || id
+    };
+  }
+
+  function applyStaticLocaleChrome() {
+    const loc = getActiveLocale();
+    const t = L();
+    document.documentElement.lang = loc === 'zh' ? 'zh-CN' : 'en';
+    document.title = t.docTitle;
+    const revertBtn = document.getElementById('revertAllBtn');
+    if (revertBtn) {
+      revertBtn.textContent = t.revertBtn;
+      revertBtn.title = t.revertBtnTitle;
+    }
+    const refreshBtn = document.getElementById('refreshBtn');
+    if (refreshBtn) {
+      refreshBtn.title = t.refreshBtnTitle;
+      refreshBtn.setAttribute('aria-label', t.refreshBtnTitle);
+    }
+    const presetStrip = document.getElementById('presetStrip');
+    if (presetStrip) presetStrip.setAttribute('aria-label', t.ariaPresetStrip);
+    const smartBar = document.getElementById('smartBar');
+    if (smartBar) smartBar.setAttribute('aria-label', t.ariaSmartBar);
+    const botTable = document.getElementById('botTable');
+    if (botTable) botTable.setAttribute('aria-label', t.ariaBotTable);
+    const pop = document.getElementById('orcaPopover');
+    if (pop) pop.setAttribute('aria-label', t.ariaPopover);
+  }
+
+  /* ========= Known engine & model visual enhancement map (graceful fallback for any unknown engine/model) ========= */
   const KNOWN_ENGINE_META = {
     antigravity: { name: 'Antigravity', shortName: 'Gemini', abbr: 'G', keywords: 'gemini antigravity google', pinnedTab: true },
     codex: { name: 'Codex', shortName: 'GPT', abbr: 'C', keywords: 'gpt codex openai chatgpt', pinnedTab: true },
@@ -2462,7 +2875,7 @@
   }
 
   function formatEffortFullLabel(effort) {
-    if (!effort) return '自动';
+    if (!effort) return L().autoEffort;
     const key = String(effort).toLowerCase();
     if (EFFORT_FULL[key]) return EFFORT_FULL[key];
     return effort.charAt(0).toUpperCase() + effort.slice(1);
@@ -2580,15 +2993,14 @@
 
   function getBotInitials(name, tag) {
     const cleanName = String(name || '').trim();
-    const stripped = cleanName.replace(/^team\s*-\s*/i, '').trim() || cleanName;
-    if (/[\u4e00-\u9fff]/.test(stripped)) {
-      return stripped.charAt(0);
+    if (/[\u4e00-\u9fff]/.test(cleanName)) {
+      return cleanName.charAt(0);
     }
     const cleanTag = String(tag || '').trim();
     if (cleanTag && /[\u4e00-\u9fff]/.test(cleanTag)) {
       return cleanTag.charAt(0);
     }
-    const alpha = stripped.replace(/[^a-zA-Z0-9]/g, '');
+    const alpha = cleanName.replace(/[^a-zA-Z0-9]/g, '');
     return (alpha.charAt(0) || 'B').toUpperCase();
   }
 
@@ -2728,8 +3140,8 @@
     if (!modelId) {
       return {
         id: '',
-        label: '默认模型',
-        shortLabel: '默认模型',
+        label: L().defaultModel,
+        shortLabel: L().defaultModel,
         code: 'Def',
         codeCls: 'code-fb',
         efforts: ['low', 'medium', 'high'],
@@ -2776,19 +3188,21 @@
 
   function formatCountdown(resetsAt, compact = false) {
     if (!resetsAt || typeof resetsAt !== 'number') return '';
+    const t = L();
     const diffMs = resetsAt - Date.now();
-    if (diffMs <= 0) return '即将重置';
+    if (diffMs <= 0) return t.cdSoon;
     const totalMinutes = Math.floor(diffMs / 60000);
     const days = Math.floor(totalMinutes / (60 * 24));
     const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
     const mins = totalMinutes % 60;
     if (days > 0) {
-      return compact ? `${days}天${hours}h` : `${days}天 ${hours}小时`;
+      return compact ? t.cdDaysCompact(days, hours) : t.cdDaysFull(days, hours);
     }
     if (hours > 0) {
-      return compact ? `${hours}h${mins}m` : `${hours}小时 ${mins}分`;
+      return compact ? t.cdHoursCompact(hours, mins) : t.cdHoursFull(hours, mins);
     }
-    return compact ? `${Math.max(1, mins)}m` : `${Math.max(1, mins)}分钟`;
+    const safeMins = Math.max(1, mins);
+    return compact ? t.cdMinsCompact(safeMins) : t.cdMinsFull(safeMins);
   }
 
   function usageToneClass(usedPercent) {
@@ -2797,10 +3211,11 @@
     return '';
   }
 
-  // 暴露通用解析接口，便于集成检查及自动化验证优雅降级
+  // Expose helper API for integration checks and graceful degradation verification
   window.__ORCA_SWITCHER_API__ = {
     get ENGINE_CATALOG() { return engineCatalog; },
     get USAGE() { return usageByAgent; },
+    get LOCALE() { return detectLocaleInfo(); },
     BOT_CARD_OPEN_DELAY_MS,
     BOT_CARD_CLOSE_DELAY_MS,
     stripModelBrandPrefix,
@@ -2860,19 +3275,21 @@
   }
 
   function describeEntries(entries) {
-    if (botList.length === 0) return isLoading ? '加载中…' : '暂无 Bot';
+    const t = L();
+    if (botList.length === 0) return isLoading ? t.loadingEllipsis : t.noBotsShort;
     const matched = findMatchedPreset(entries);
     if (matched) return matched.name;
     const counts = countByEngine(entries);
     const activeCount = [...counts.values()].filter((n) => n > 0).length;
     const summary = formatEngineSummary(entries, ' ');
-    return activeCount > 1 ? `自定义混合 · ${summary}` : `自定义 · ${summary}`;
+    return activeCount > 1 ? t.customHybrid(summary) : t.customSingle(summary);
   }
 
   function formatFullCfg(cfg) {
-    if (!cfg) return '未配置';
+    const t = L();
+    if (!cfg) return t.notConfigured;
     const badge = getModelBadge(cfg.agent, cfg.model);
-    const eff = cfg.effort ? formatEffortLabel(cfg.effort) : '自动';
+    const eff = cfg.effort ? formatEffortLabel(cfg.effort) : t.autoEffort;
     return `${badge.label} · ${eff}`;
   }
 
@@ -2925,7 +3342,7 @@
         <div class="feedback-title">${escapeHtml(feedbackBanner.title)}</div>
         ${feedbackBanner.detail ? `<div class="feedback-detail">${escapeHtml(feedbackBanner.detail)}</div>` : ''}
       </div>
-      <button type="button" class="feedback-close" id="feedbackCloseBtn" aria-label="关闭提示">✕</button>
+      <button type="button" class="feedback-close" id="feedbackCloseBtn" aria-label="${escapeHtml(L().closeNoticeAria)}">✕</button>
     `;
     el.querySelector('#feedbackCloseBtn').onclick = () => clearFeedback();
   }
@@ -3023,27 +3440,29 @@
     clearBotCardTimers();
     tooltipMode = 'bot-card';
     activeBotCardName = bot.name;
+    const t = L();
 
     const isPaused = Boolean(bot.paused);
     const statusPill = isPaused
-      ? '<span class="tip-state-pill is-paused">⏸ 已暂停</span>'
-      : '<span class="tip-state-pill is-running">● 运行中</span>';
-    const positioning = bot.soulSummary || bot.specialty || '暂无定位说明';
+      ? `<span class="tip-state-pill is-paused">${escapeHtml(t.statusPausedPill)}</span>`
+      : `<span class="tip-state-pill is-running">${escapeHtml(t.statusRunningPill)}</span>`;
+    const positioning = bot.soulSummary || bot.specialty || t.qcardNoPositioning;
     const tk = bot.todayTokens || { total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0, sources: [], status: 'unavailable' };
     const tokenTotalText = formatCompactTokens(tk.total, tk.status);
-    let tokenSubText = '暂未采集到数据';
+    let tokenSubText = t.qcardTokenUnavailable;
     if (tk.status === 'ok') {
       if (tk.total > 0) {
-        tokenSubText = `入 ${formatCompactTokens(tk.input, 'ok')} · 出 ${formatCompactTokens(tk.output, 'ok')}`;
+        tokenSubText = t.qcardTokenInOut(formatCompactTokens(tk.input, 'ok'), formatCompactTokens(tk.output, 'ok'));
       } else {
-        tokenSubText = '今日暂无消耗';
+        tokenSubText = t.qcardTokenZero;
       }
     }
 
-    const chatsText = `${Number.isFinite(bot.chatsCount) ? bot.chatsCount : 0} 个会话`;
+    const chatsCount = Number.isFinite(bot.chatsCount) ? bot.chatsCount : 0;
+    const chatsText = t.qcardChatsVal(chatsCount);
     const chatsSubText = tk.status === 'ok' && tk.calls > 0
-      ? `今日 ${tk.calls} 次调用`
-      : (isPaused ? '已暂停调度' : '主页已就绪');
+      ? t.qcardCallsToday(tk.calls)
+      : (isPaused ? t.qcardDispatchPaused : t.qcardHomeReady);
 
     const liveCfg = applied[bot.name] || bot.current || { agent: '', model: '', effort: '' };
     const engVis = getEngineVisual(liveCfg.agent);
@@ -3066,17 +3485,17 @@
       <div class="qcard-positioning">${escapeHtml(positioning)}</div>
       <div class="qcard-metrics">
         <div class="qcard-metric">
-          <span class="qcard-metric-label">今日 Token</span>
+          <span class="qcard-metric-label">${escapeHtml(t.qcardTodayTokens)}</span>
           <span class="qcard-metric-val">${escapeHtml(tokenTotalText)}</span>
           <span class="qcard-metric-sub">${escapeHtml(tokenSubText)}</span>
         </div>
         <div class="qcard-metric">
-          <span class="qcard-metric-label">活跃会话</span>
+          <span class="qcard-metric-label">${escapeHtml(t.qcardActiveChats)}</span>
           <span class="qcard-metric-val">${escapeHtml(chatsText)}</span>
           <span class="qcard-metric-sub">${escapeHtml(chatsSubText)}</span>
         </div>
         <div class="qcard-metric qcard-metric-full">
-          <span class="qcard-metric-label">当前配置</span>
+          <span class="qcard-metric-label">${escapeHtml(t.qcardLiveConfig)}</span>
           <span class="qcard-config-row" title="${escapeHtml(fullConfigLine)}">
             ${engVis.renderIcon(12.5)}
             <span class="qcard-config-text">${escapeHtml(fullConfigLine)}</span>
@@ -3095,35 +3514,36 @@
     tooltipMode = 'instant';
     activeBotCardName = null;
     tooltipEl.className = 'info-tooltip';
+    const t = L();
 
     const tk = bot.todayTokens;
     if (!tk || tk.status === 'unavailable') {
       tooltipEl.innerHTML = `
         <div class="tip-line">
-          <span class="tip-k">${escapeHtml(bot.name)} 今日 Token：</span>
+          <span class="tip-k">${escapeHtml(t.tipTokenTitle(bot.name))}</span>
           <span class="tip-v">—</span>
         </div>
-        <div class="legend-desc">当前引擎本地会话暂未记录 Token 明细或索引不可读</div>
+        <div class="legend-desc">${escapeHtml(t.tipTokenUnavailableDesc)}</div>
       `;
     } else if (tk.total <= 0) {
       tooltipEl.innerHTML = `
         <div class="tip-line">
-          <span class="tip-k">${escapeHtml(bot.name)} 今日 Token：</span>
+          <span class="tip-k">${escapeHtml(t.tipTokenTitle(bot.name))}</span>
           <span class="tip-v">0</span>
         </div>
-        <div class="legend-desc">本地时区今日 00:00 至今暂无调用记录</div>
+        <div class="legend-desc">${escapeHtml(t.tipTokenZeroDesc)}</div>
       `;
     } else {
       const exactTotal = tk.total.toLocaleString('en-US');
-      const cacheNote = tk.cacheRead > 0 ? `（含缓存 ${formatCompactTokens(tk.cacheRead, 'ok')}）` : '';
+      const cacheStr = tk.cacheRead > 0 ? formatCompactTokens(tk.cacheRead, 'ok') : '';
       const srcLabels = (tk.sources || []).map((s) => getEngineVisual(s).name).join(' + ');
       tooltipEl.innerHTML = `
         <div class="tip-line">
-          <span class="tip-k">${escapeHtml(bot.name)} 今日 Token：</span>
+          <span class="tip-k">${escapeHtml(t.tipTokenTitle(bot.name))}</span>
           <span class="tip-v">${escapeHtml(exactTotal)}</span>
         </div>
         <div class="legend-desc">
-          输入 ${escapeHtml(formatCompactTokens(tk.input, 'ok'))}${escapeHtml(cacheNote)} · 输出 ${escapeHtml(formatCompactTokens(tk.output, 'ok'))} · ${tk.calls} 次调用${srcLabels ? ` · ${escapeHtml(srcLabels)}` : ''}
+          ${escapeHtml(t.tipTokenBreakdown(formatCompactTokens(tk.input, 'ok'), cacheStr, formatCompactTokens(tk.output, 'ok'), tk.calls, srcLabels))}
         </div>
       `;
     }
@@ -3138,15 +3558,16 @@
     tooltipMode = 'instant';
     activeBotCardName = null;
     tooltipEl.className = 'info-tooltip';
+    const t = L();
     const origBadge = getModelBadge(origCfg.agent, origCfg.model);
     const origVis = getEngineVisual(origCfg.agent);
-    const origEffText = origCfg.effort ? formatEffortFullLabel(origCfg.effort) : '自动';
+    const origEffText = origCfg.effort ? formatEffortFullLabel(origCfg.effort) : t.autoEffort;
     const origMeter = renderEffortMeterHTML(origCfg.effort, origBadge.efforts);
 
     if (!isChanged) {
       tooltipEl.innerHTML = `
         <div class="tip-line">
-          <span class="tip-k">当前线上：</span>
+          <span class="tip-k">${escapeHtml(t.tipLiveLabel)}</span>
           ${origVis.renderIcon(12.5)}
           <span class="tip-v">${escapeHtml(origVis.name)} · ${escapeHtml(origBadge.label)}</span>
           ${origMeter}
@@ -3156,11 +3577,11 @@
     } else {
       const draftBadge = getModelBadge(draftCfg.agent, draftCfg.model);
       const draftVis = getEngineVisual(draftCfg.agent);
-      const draftEffText = draftCfg.effort ? formatEffortFullLabel(draftCfg.effort) : '自动';
+      const draftEffText = draftCfg.effort ? formatEffortFullLabel(draftCfg.effort) : t.autoEffort;
       const draftMeter = renderEffortMeterHTML(draftCfg.effort, draftBadge.efforts);
       tooltipEl.innerHTML = `
         <div class="tip-line">
-          <span class="tip-k">当前线上：</span>
+          <span class="tip-k">${escapeHtml(t.tipLiveLabel)}</span>
           ${origVis.renderIcon(12.5)}
           <span class="tip-v">${escapeHtml(origVis.name)} · ${escapeHtml(origBadge.label)}</span>
           ${origMeter}
@@ -3168,7 +3589,7 @@
         </div>
         <div class="tip-line" style="margin-top:4px;">
           <span class="tip-arrow">→</span>
-          <span class="tip-k">待切换：</span>
+          <span class="tip-k">${escapeHtml(t.tipStagedLabel)}</span>
           ${draftVis.renderIcon(12.5)}
           <span class="tip-new">${escapeHtml(draftVis.name)} · ${escapeHtml(draftBadge.label)}</span>
           ${draftMeter}
@@ -3186,6 +3607,7 @@
     tooltipMode = 'instant';
     activeBotCardName = null;
     tooltipEl.className = 'info-tooltip';
+    const t = L();
     const vis = getEngineVisual(agentId);
     const usage = usageByAgent[agentId];
     if (!usage || usage.status !== 'ok' || !usage.windows || usage.windows.length === 0) {
@@ -3193,7 +3615,7 @@
         <div class="tip-line">
           ${vis.renderIcon(13)}
           <span class="tip-v">${escapeHtml(vis.name)}</span>
-          <span class="tip-k">暂无用量数据</span>
+          <span class="tip-k">${escapeHtml(t.tipNoUsage)}</span>
         </div>
       `;
       tooltipEl.setAttribute('aria-hidden', 'false');
@@ -3206,18 +3628,19 @@
     const subParts = [];
     if (usage.accountLabel) subParts.push(usage.accountLabel);
     const rowsHtml = usage.windows.map((w) => {
+      const locWin = localizeUsageWindow(w);
       const tone = usageToneClass(w.usedPercent);
       const cd = formatCountdown(w.resetsAt, false);
       const resetNote = cd
-        ? `${cd}后重置${w.resetDescription ? ` (${w.resetDescription})` : ''}`
-        : (w.resetDescription || '无重置时间');
+        ? t.tipResetIn(cd, w.resetDescription)
+        : (w.resetDescription || t.tipNoResetTime);
       return `
         <div class="tip-usage-row">
-          <span class="tip-usage-name">${escapeHtml(w.label)}</span>
+          <span class="tip-usage-name">${escapeHtml(locWin.label)}</span>
           <span class="tip-usage-metrics">
             <span class="usage-bar"><span class="usage-bar-fill ${tone}" style="width:${w.usedPercent}%"></span></span>
-            <span class="usage-pct ${tone}">已用 ${w.usedPercent}%</span>
-            <span>余 ${w.remainingPercent}%</span>
+            <span class="usage-pct ${tone}">${escapeHtml(t.tipUsageUsed(w.usedPercent))}</span>
+            <span>${escapeHtml(t.tipUsageLeft(w.remainingPercent))}</span>
             <span>· ${escapeHtml(resetNote)}</span>
           </span>
         </div>
@@ -3259,17 +3682,18 @@
     clearBotCardTimers();
     tooltipMode = 'instant';
     activeBotCardName = null;
+    const t = L();
     tooltipEl.className = 'info-tooltip';
     tooltipEl.innerHTML = `
-      <div class="legend-title">当前线上 · 模型简名与推理等级图例</div>
-      <div class="legend-desc">左侧显示引擎 Logo 与去前缀模型名（悬停可查看完整引擎与模型全称），右侧以语义色阶分段能量胶囊直观区分推理强度：</div>
+      <div class="legend-title">${escapeHtml(t.legendTitle)}</div>
+      <div class="legend-desc">${escapeHtml(t.legendDesc)}</div>
       <div class="legend-sep"></div>
       <div class="legend-effort-list">
-        <div class="legend-effort-row">${renderEffortMeterHTML('low')}<span class="legend-effort-name">Low</span><span class="legend-effort-note">1 格 · 灰蓝 · 轻快低推理</span></div>
-        <div class="legend-effort-row">${renderEffortMeterHTML('medium')}<span class="legend-effort-name">Med</span><span class="legend-effort-note">2 格 · 森林绿 · 标准平衡</span></div>
-        <div class="legend-effort-row">${renderEffortMeterHTML('high')}<span class="legend-effort-name">High</span><span class="legend-effort-note">3 格 · 琥珀橙 · 深度高推理</span></div>
-        <div class="legend-effort-row">${renderEffortMeterHTML('xhigh')}<span class="legend-effort-name">Extra+</span><span class="legend-effort-note">4 格 · 靛紫 · 极高 / Max</span></div>
-        <div class="legend-effort-row">${renderEffortMeterHTML('')}<span class="legend-effort-name">自动</span><span class="legend-effort-note">虚线胶囊 · 由模型默认决定</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('low')}<span class="legend-effort-name">Low</span><span class="legend-effort-note">${escapeHtml(t.legendLow)}</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('medium')}<span class="legend-effort-name">Med</span><span class="legend-effort-note">${escapeHtml(t.legendMed)}</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('high')}<span class="legend-effort-name">High</span><span class="legend-effort-note">${escapeHtml(t.legendHigh)}</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('xhigh')}<span class="legend-effort-name">Extra+</span><span class="legend-effort-note">${escapeHtml(t.legendExtra)}</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('')}<span class="legend-effort-name">${escapeHtml(t.legendAutoName)}</span><span class="legend-effort-note">${escapeHtml(t.legendAutoNote)}</span></div>
       </div>
     `;
     tooltipEl.setAttribute('aria-hidden', 'false');
@@ -3408,9 +3832,10 @@
   function buildPopoverSlider(efforts, current, onChange) {
     const footer = document.createElement('div');
     footer.className = 'pop-footer';
+    const t = L();
 
     if (!efforts || efforts.length === 0) {
-      footer.innerHTML = `<span class="pop-effort-auto"><span>—</span><span>自动推理（无需手动设定等级）</span></span>`;
+      footer.innerHTML = `<span class="pop-effort-auto"><span>—</span><span>${escapeHtml(t.popAutoEffort)}</span></span>`;
       return footer;
     }
 
@@ -3426,7 +3851,7 @@
     track.className = 'orca-slider-track';
     track.tabIndex = 0;
     track.setAttribute('role', 'slider');
-    track.setAttribute('aria-label', '推理等级');
+    track.setAttribute('aria-label', t.popEffortAria);
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', String(efforts.length - 1));
     track.setAttribute('aria-valuenow', String(idx));
@@ -3506,6 +3931,7 @@
   function renderPopoverUsageStrip(agentId) {
     const strip = document.createElement('div');
     strip.className = 'pop-usage-strip';
+    const t = L();
     const vis = getEngineVisual(agentId);
     const usage = usageByAgent[agentId];
 
@@ -3515,20 +3941,21 @@
           ${vis.renderIcon(12)}
           <span>${escapeHtml(vis.name)}</span>
         </span>
-        <span class="pop-usage-right">暂无用量数据</span>
+        <span class="pop-usage-right">${escapeHtml(t.tipNoUsage)}</span>
       `;
       return strip;
     }
 
     const w = usage.primary;
+    const locWin = localizeUsageWindow(w);
     const tone = usageToneClass(w.usedPercent);
     const planText = usage.planType ? ` · ${usage.planType}` : '';
     const cd = formatCountdown(w.resetsAt, true);
     strip.innerHTML = `
-      <span class="pop-usage-left" title="${escapeHtml(vis.name + planText + ' · ' + w.label)}">
+      <span class="pop-usage-left" title="${escapeHtml(vis.name + planText + ' · ' + locWin.label)}">
         ${vis.renderIcon(12)}
         <span style="color:var(--sw-fg);font-weight:500;">${escapeHtml(vis.name)}${escapeHtml(planText)}</span>
-        <span>${escapeHtml(w.shortLabel)}</span>
+        <span>${escapeHtml(locWin.shortLabel)}</span>
       </span>
       <span class="pop-usage-right">
         <span class="usage-bar"><span class="usage-bar-fill ${tone}" style="width:${w.usedPercent}%"></span></span>
@@ -3545,13 +3972,14 @@
     if (!popoverState.open) return;
     const cfg = getPopoverTargetCfg();
     if (!cfg) return;
+    const t = L();
 
     const prevSearchFocused = document.activeElement && document.activeElement.id === 'popSearchInput';
     const prevSelStart = prevSearchFocused ? document.activeElement.selectionStart : null;
 
     popoverEl.innerHTML = '';
 
-    /* 1. 顶部搜索行（常驻右侧刷新图标按钮 + 有搜索词时出现清空按钮） */
+    /* 1. Top search bar with refresh catalog action */
     const searchBar = document.createElement('div');
     searchBar.className = 'pop-search-bar';
     searchBar.innerHTML = `
@@ -3564,15 +3992,15 @@
     searchInput.id = 'popSearchInput';
     searchInput.className = 'pop-search-input';
     searchInput.type = 'text';
-    searchInput.placeholder = '搜索所有模型和智能体...';
+    searchInput.placeholder = t.popSearchPlaceholder;
     searchInput.value = popoverState.search;
 
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
     clearBtn.id = 'popSearchClearBtn';
     clearBtn.className = 'pop-search-btn';
-    clearBtn.title = '清空搜索';
-    clearBtn.setAttribute('aria-label', '清空搜索');
+    clearBtn.title = t.popClearSearchTitle;
+    clearBtn.setAttribute('aria-label', t.popClearSearchTitle);
     clearBtn.innerHTML = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
     clearBtn.style.display = popoverState.search.trim() ? 'inline-flex' : 'none';
 
@@ -3580,8 +4008,8 @@
     refreshCatalogBtn.type = 'button';
     refreshCatalogBtn.id = 'popRefreshCatalogBtn';
     refreshCatalogBtn.className = 'pop-search-btn';
-    refreshCatalogBtn.title = '从 Orca 同步最新引擎目录与用量';
-    refreshCatalogBtn.setAttribute('aria-label', '刷新模型目录');
+    refreshCatalogBtn.title = t.popRefreshTitle;
+    refreshCatalogBtn.setAttribute('aria-label', t.popRefreshAria);
     refreshCatalogBtn.innerHTML = `<svg id="popRefreshIcon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`;
 
     const syncBar = document.createElement('div');
@@ -3615,14 +4043,16 @@
       refreshCatalogBtn.disabled = true;
       if (popoverState.syncTimer) clearTimeout(popoverState.syncTimer);
       try {
-        const res = await window.orca.plugin.request('switcher.refreshCatalog');
+        const res = await window.orca.plugin.request('switcher.refreshCatalog', {
+          locale: getPanelLocaleTag()
+        });
         engineCatalog = normalizeEngineCatalog(res.engines);
         usageByAgent = res.usage || {};
         renderPresets();
         renderSmartBar();
         renderBotTable();
         const totalModels = engineCatalog.reduce((sum, e) => sum + e.models.length, 0);
-        popoverState.syncMessage = `✓ 已从 Orca 同步目录 · ${engineCatalog.length} 个引擎 ${totalModels} 款模型`;
+        popoverState.syncMessage = L().popSynced(engineCatalog.length, totalModels);
         syncBar.textContent = popoverState.syncMessage;
         syncBar.classList.add('visible');
         renderPopoverBodyAndFooter();
@@ -3632,7 +4062,7 @@
           positionPopover();
         }, 2600);
       } catch (err) {
-        popoverState.syncMessage = `同步失败：${err && err.message ? err.message : String(err)}`;
+        popoverState.syncMessage = L().popSyncFailed(err && err.message ? err.message : String(err));
         syncBar.textContent = popoverState.syncMessage;
         syncBar.classList.add('visible');
         positionPopover();
@@ -3655,19 +4085,20 @@
     function renderPopoverBodyAndFooter() {
       const curCfg = getPopoverTargetCfg();
       if (!curCfg) return;
+      const curT = L();
       bodyMount.innerHTML = '';
 
-      /* 1b. 当前引擎用量条 */
+      /* 1b. Active engine quota strip */
       bodyMount.appendChild(renderPopoverUsageStrip(popoverState.activeAgent));
 
-      /* 2. 主体左右双栏（左侧引擎竖栏完全由动态目录驱动） */
+      /* 2. Dual-pane body (engine rail + model list) */
       const body = document.createElement('div');
       body.className = 'pop-body';
 
       const rail = document.createElement('div');
       rail.className = 'pop-rail';
       rail.setAttribute('role', 'tablist');
-      rail.setAttribute('aria-label', '切换已集成引擎');
+      rail.setAttribute('aria-label', curT.popRailAria);
 
       engineCatalog.forEach((eng) => {
         const vis = getEngineVisual(eng.id);
@@ -3724,7 +4155,7 @@
 
       if (items.length === 0) {
         const activeEng = findEngine(popoverState.activeAgent);
-        const msg = activeEng && activeEng.error ? `加载失败：${activeEng.error}` : '未找到匹配模型';
+        const msg = activeEng && activeEng.error ? curT.popLoadFailed(activeEng.error) : curT.popNoModels;
         list.innerHTML = `<div class="pop-empty">${escapeHtml(msg)}</div>`;
       } else {
         items.forEach(({ agent, model, crossSearch }) => {
@@ -3787,9 +4218,9 @@
     }
   }
 
-  /* ========= 复用三合一原生触发钮工厂 ========= */
+  /* ========= Shared 3-in-1 native combo trigger ========= */
   function createComboTrigger(cfg, opts) {
-    const { isChanged = false, inBatch = false, isOpen = false, ariaLabel = '切换模型与推理等级', onClick } = opts;
+    const { isChanged = false, inBatch = false, isOpen = false, ariaLabel = L().ariaPopover, onClick } = opts;
     const engVis = getEngineVisual(cfg.agent);
     const badge = getModelBadge(cfg.agent, cfg.model);
     const effText = cfg.effort ? formatEffortLabel(cfg.effort) : '';
@@ -3820,26 +4251,27 @@
     return btn;
   }
 
-  /* ========= 渲染各区域 ========= */
+  /* ========= Render sections ========= */
   function renderTopbar() {
+    const t = L();
     const changed = getChangedBots();
     const appliedName = describeEntries(applied);
     const statusLine = document.getElementById('statusLine');
 
     let html = `
-      <span class="live-indicator" title="当前线上生效：${escapeHtml(appliedName)}">
+      <span class="live-indicator" title="${escapeHtml(t.liveTooltip(appliedName))}">
         <span class="live-dot" aria-hidden="true"></span>
-        <span class="live-text"><span class="status-muted">当前生效：</span><span class="status-strong">${escapeHtml(appliedName)}</span></span>
+        <span class="live-text"><span class="status-muted">${escapeHtml(t.livePrefix)}</span><span class="status-strong">${escapeHtml(appliedName)}</span></span>
       </span>
     `;
 
     if (changed.length > 0) {
       const draftMatched = findMatchedPreset(draft);
-      const targetLabel = draftMatched ? draftMatched.name : '自定义';
+      const targetLabel = draftMatched ? draftMatched.name : t.stagedCustom;
       html += `
         <span class="staged-arrow" aria-hidden="true">→</span>
-        <span class="staged-text" title="待切换：${escapeHtml(targetLabel)}（${changed.length} 项变更）">
-          待切换：${escapeHtml(targetLabel)}<span class="staged-count">（${changed.length} 项变更）</span>
+        <span class="staged-text" title="${escapeHtml(t.stagedTooltip(targetLabel, changed.length))}">
+          ${escapeHtml(t.stagedLabel(targetLabel))}<span class="staged-count">${escapeHtml(t.stagedCount(changed.length))}</span>
         </span>
       `;
     } else if (successNotice) {
@@ -3850,6 +4282,8 @@
     const revertBtn = document.getElementById('revertAllBtn');
     const switchBtn = document.getElementById('switchBtn');
 
+    revertBtn.textContent = t.revertBtn;
+    revertBtn.title = t.revertBtnTitle;
     revertBtn.disabled = isLoading || isSwitching || changed.length === 0;
 
     if (isSwitching) {
@@ -3857,20 +4291,21 @@
       switchBtn.className = 'btn btn-switch switching';
       switchBtn.innerHTML = `
         <svg class="spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>
-        <span>切换中…</span>
+        <span>${escapeHtml(t.switching)}</span>
       `;
     } else if (changed.length > 0) {
       switchBtn.disabled = false;
       switchBtn.className = 'btn btn-switch ready';
-      switchBtn.textContent = `切换 · ${changed.length} 项`;
+      switchBtn.textContent = t.switchCount(changed.length);
     } else {
       switchBtn.disabled = true;
       switchBtn.className = 'btn btn-switch idle';
-      switchBtn.textContent = isLoading ? '加载中' : '已生效';
+      switchBtn.textContent = isLoading ? t.loading : t.synced;
     }
   }
 
   function renderUsagePills() {
+    const t = L();
     const orderedIds = [];
     engineCatalog.forEach((e) => {
       if (usageByAgent[e.id] && usageByAgent[e.id].status === 'ok' && usageByAgent[e.id].primary) {
@@ -3887,11 +4322,12 @@
 
     const group = document.createElement('div');
     group.className = 'usage-group';
-    group.setAttribute('aria-label', '各引擎当前用量与重置倒计时');
+    group.setAttribute('aria-label', t.usageGroupAria);
 
     orderedIds.forEach((aid) => {
       const u = usageByAgent[aid];
       const w = u.primary;
+      const locWin = localizeUsageWindow(w);
       const vis = getEngineVisual(aid);
       const tone = usageToneClass(w.usedPercent);
       const cd = formatCountdown(w.resetsAt, true);
@@ -3902,7 +4338,7 @@
       pill.dataset.usageEngine = aid;
       pill.setAttribute(
         'aria-label',
-        `${vis.name}${u.planType ? ' ' + u.planType : ''} ${w.label} 已用 ${w.usedPercent}%，剩余 ${w.remainingPercent}%${cd ? '，' + cd + '后重置' : ''}`
+        t.usagePillAria(vis.name, u.planType, locWin.label, w.usedPercent, w.remainingPercent, cd)
       );
       pill.innerHTML = `
         ${vis.renderIcon(12)}
@@ -3921,12 +4357,13 @@
   }
 
   function renderPresets() {
+    const t = L();
     const strip = document.getElementById('presetStrip');
     strip.innerHTML = '';
 
     const left = document.createElement('div');
     left.className = 'preset-left';
-    left.innerHTML = `<span class="strip-label">方案</span>`;
+    left.innerHTML = `<span class="strip-label">${escapeHtml(t.presetsLabel)}</span>`;
 
     presets.forEach((p) => {
       const { counts, text: ratio } = formatPresetSummary(p.entries, '·');
@@ -3951,21 +4388,21 @@
       });
 
       pill.title = isApplied
-        ? `当前线上生效方案：${p.name}（${tipParts.join(' / ')}）`
-        : `点击载入预览「${p.name}」（不会立即切换线上）`;
+        ? t.presetAppliedTitle(p.name, tipParts.join(' / '))
+        : t.presetLoadTitle(p.name);
 
       const stateDot = isApplied
-        ? '<span class="preset-dot-applied" title="当前线上生效"></span>'
+        ? `<span class="preset-dot-applied" title="${escapeHtml(t.presetAppliedDotTitle)}"></span>`
         : isPreview
-          ? '<span class="preset-dot-preview" title="已预选预览，点击右上角切换生效"></span>'
+          ? `<span class="preset-dot-preview" title="${escapeHtml(t.presetPreviewDotTitle)}"></span>`
           : '';
 
       pill.innerHTML = `
         ${stateDot}
         ${usedIcons.join('')}
         <span>${escapeHtml(p.name)}</span>
-        <span class="preset-meta">${isPreview ? '预览' : escapeHtml(ratio)}</span>
-        ${!p.builtin ? '<button type="button" class="preset-del" title="删除此自定义方案" aria-label="删除方案">✕</button>' : ''}
+        <span class="preset-meta">${isPreview ? escapeHtml(t.presetPreviewTag) : escapeHtml(ratio)}</span>
+        <button type="button" class="preset-del" title="${escapeHtml(t.presetDeleteTitle)}" aria-label="${escapeHtml(t.presetDeleteAria)}">✕</button>
       `;
 
       const loadPreset = () => {
@@ -3983,7 +4420,7 @@
           }
         });
         if (skipped.length > 0) {
-          showFeedback(false, `方案「${p.name}」未收录 ${skipped.length} 个新 Bot，已保留原配置`, `跳过：${skipped.join('、')}`);
+          showFeedback(false, L().presetSkippedTitle(p.name, skipped.length), L().presetSkippedDetail(skipped));
         }
         renderAll();
       };
@@ -3996,20 +4433,21 @@
         }
       };
 
-      if (!p.builtin) {
-        pill.querySelector('.preset-del').onclick = async (e) => {
-          e.stopPropagation();
-          if (isSwitching) return;
-          try {
-            const res = await window.orca.plugin.request('switcher.deletePreset', { id: p.id });
-            presets = res.presets || [];
-            renderAll();
-            showSuccessNotice(`已删除方案「${p.name}」`);
-          } catch (err) {
-            showFeedback(true, '删除方案失败', err && err.message ? err.message : String(err));
-          }
-        };
-      }
+      pill.querySelector('.preset-del').onclick = async (e) => {
+        e.stopPropagation();
+        if (isSwitching) return;
+        try {
+          const res = await window.orca.plugin.request('switcher.deletePreset', {
+            id: p.id,
+            locale: getPanelLocaleTag()
+          });
+          presets = res.presets || [];
+          renderAll();
+          showSuccessNotice(L().presetDeleted(p.name));
+        } catch (err) {
+          showFeedback(true, L().presetDeleteFailed, err && err.message ? err.message : String(err));
+        }
+      };
       left.appendChild(pill);
     });
 
@@ -4018,7 +4456,7 @@
       addBtn.type = 'button';
       addBtn.className = 'preset-add-btn';
       addBtn.id = 'openSavePresetBtn';
-      addBtn.textContent = '+ 存为方案';
+      addBtn.textContent = t.addPresetBtn;
       addBtn.disabled = isLoading || botList.length === 0;
       addBtn.onclick = () => {
         closePopover(false);
@@ -4027,6 +4465,13 @@
         renderPresets();
       };
       left.appendChild(addBtn);
+
+      if (presets.length === 0 && !isLoading) {
+        const hint = document.createElement('span');
+        hint.className = 'preset-empty-hint';
+        hint.textContent = t.presetEmptyHint;
+        left.appendChild(hint);
+      }
     } else {
       const box = document.createElement('div');
       box.className = 'save-inline';
@@ -4035,7 +4480,7 @@
       inp.id = 'newPresetInput';
       inp.type = 'text';
       inp.maxLength = 32;
-      inp.placeholder = '输入方案名称…';
+      inp.placeholder = t.presetNamePlaceholder;
       inp.value = saveInputValue;
 
       const warn = document.createElement('span');
@@ -4048,7 +4493,7 @@
       saveBtn.className = 'btn btn-primary';
       saveBtn.style.height = '26px';
       saveBtn.style.padding = '0 9px';
-      saveBtn.textContent = '保存';
+      saveBtn.textContent = t.saveBtn;
 
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
@@ -4056,31 +4501,26 @@
       cancelBtn.className = 'btn';
       cancelBtn.style.height = '26px';
       cancelBtn.style.padding = '0 8px';
-      cancelBtn.textContent = '取消';
+      cancelBtn.textContent = t.cancelBtn;
 
       const findDup = (val) => presets.find((p) => p.name.toLowerCase() === val.toLowerCase()) || null;
 
       const validate = () => {
+        const curT = L();
         const val = inp.value.trim();
         saveInputValue = inp.value;
         const dup = val ? findDup(val) : null;
-        if (dup && dup.builtin) {
+        if (dup) {
           inp.classList.add('is-dup');
-          warn.textContent = '内置方案不可覆盖';
+          warn.textContent = curT.dupPresetWarn;
           warn.style.display = 'inline';
-          saveBtn.textContent = '保存';
-          saveBtn.disabled = true;
-        } else if (dup) {
-          inp.classList.add('is-dup');
-          warn.textContent = '将覆盖同名方案';
-          warn.style.display = 'inline';
-          saveBtn.textContent = '覆盖';
+          saveBtn.textContent = curT.overwriteBtn;
           saveBtn.disabled = false;
         } else {
           inp.classList.remove('is-dup');
           warn.textContent = '';
           warn.style.display = 'none';
-          saveBtn.textContent = '保存';
+          saveBtn.textContent = curT.saveBtn;
           saveBtn.disabled = !val;
         }
       };
@@ -4089,22 +4529,22 @@
         const val = inp.value.trim();
         if (!val) return;
         const dup = findDup(val);
-        if (dup && dup.builtin) return;
         saveBtn.disabled = true;
         try {
           const res = await window.orca.plugin.request('switcher.savePreset', {
             name: val,
             entries: clone(draft),
-            overwrite: Boolean(dup)
+            overwrite: Boolean(dup),
+            locale: getPanelLocaleTag()
           });
           presets = res.presets || presets;
           saveOpen = false;
           saveInputValue = '';
           renderAll();
-          showSuccessNotice(dup ? `已覆盖方案「${val}」` : `已保存方案「${val}」`);
+          showSuccessNotice(dup ? L().presetOverwritten(val) : L().presetSaved(val));
         } catch (err) {
           saveBtn.disabled = false;
-          showFeedback(true, '保存方案失败', err && err.message ? err.message : String(err));
+          showFeedback(true, L().presetSaveFailed, err && err.message ? err.message : String(err));
         }
       };
 
@@ -4146,6 +4586,7 @@
   }
 
   function renderSmartBar() {
+    const t = L();
     const bar = document.getElementById('smartBar');
     bar.innerHTML = '';
 
@@ -4157,12 +4598,12 @@
 
       const countSpan = document.createElement('span');
       countSpan.className = 'batch-count';
-      countSpan.textContent = `已选 ${selectedBots.size} 个`;
+      countSpan.textContent = t.selectedCount(selectedBots.size);
 
       const invBtn = document.createElement('button');
       invBtn.type = 'button';
       invBtn.className = 'batch-link';
-      invBtn.textContent = '反选';
+      invBtn.textContent = t.invertSel;
       invBtn.onclick = () => {
         closePopover(false);
         botList.forEach((b) => {
@@ -4175,7 +4616,7 @@
       const clrBtn = document.createElement('button');
       clrBtn.type = 'button';
       clrBtn.className = 'batch-link';
-      clrBtn.textContent = '清空';
+      clrBtn.textContent = t.clearSel;
       clrBtn.onclick = () => {
         closePopover(false);
         selectedBots.clear();
@@ -4192,7 +4633,7 @@
       const batchTrigger = createComboTrigger(batchDraft, {
         inBatch: true,
         isOpen: popoverState.open && popoverState.mode === 'batch',
-        ariaLabel: '选择批量赋值的模型与推理等级',
+        ariaLabel: t.batchTriggerAria,
         onClick: (el) => openPopover('batch', null, el)
       });
       batchTrigger.id = 'batchComboTrigger';
@@ -4207,7 +4648,7 @@
       assignBtn.className = 'btn btn-primary';
       assignBtn.style.height = '26px';
       assignBtn.style.padding = '0 10px';
-      assignBtn.textContent = `赋给已选 (${selectedBots.size})`;
+      assignBtn.textContent = t.batchAssignBtn(selectedBots.size);
       assignBtn.onclick = () => {
         closePopover(false);
         clearSuccessNotice();
@@ -4245,7 +4686,7 @@
     tabs.className = 'filter-tabs';
     tabs.setAttribute('role', 'tablist');
 
-    const tabDefs = [{ id: 'all', label: '全部', num: botList.length }];
+    const tabDefs = [{ id: 'all', label: t.filterAll, num: botList.length }];
     visibleEngineIds.forEach((aid) => {
       tabDefs.push({
         id: aid,
@@ -4253,19 +4694,19 @@
         num: counts.get(aid) || 0
       });
     });
-    tabDefs.push({ id: 'changed', label: '变更', num: diffCount, highlight: diffCount > 0 });
+    tabDefs.push({ id: 'changed', label: t.filterChanged, num: diffCount, highlight: diffCount > 0 });
 
-    tabDefs.forEach((t) => {
+    tabDefs.forEach((td) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'filter-tab' + (activeFilter === t.id ? ' active' : '') + (t.highlight ? ' has-diff' : '');
+      btn.className = 'filter-tab' + (activeFilter === td.id ? ' active' : '') + (td.highlight ? ' has-diff' : '');
       btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', activeFilter === t.id ? 'true' : 'false');
-      btn.dataset.filterId = t.id;
-      btn.innerHTML = `<span>${escapeHtml(t.label)}</span><span class="tab-num">${t.num}</span>`;
+      btn.setAttribute('aria-selected', activeFilter === td.id ? 'true' : 'false');
+      btn.dataset.filterId = td.id;
+      btn.innerHTML = `<span>${escapeHtml(td.label)}</span><span class="tab-num">${td.num}</span>`;
       btn.onclick = () => {
         closePopover(false);
-        activeFilter = t.id;
+        activeFilter = td.id;
         renderSmartBar();
         renderBotTable();
       };
@@ -4279,7 +4720,7 @@
       const qBtn = document.createElement('button');
       qBtn.type = 'button';
       qBtn.className = 'quick-sel-link';
-      qBtn.textContent = `选 ${vis.shortName}`;
+      qBtn.textContent = t.quickSelectEngine(vis.shortName);
       qBtn.onclick = () => {
         closePopover(false);
         const names = botList.filter((b) => draft[b.name] && draft[b.name].agent === aid).map((b) => b.name);
@@ -4297,8 +4738,8 @@
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
       </svg>
-      <input id="searchInput" type="text" placeholder="搜索 Bot 或模型…" aria-label="搜索 Bot 或模型" />
-      <button type="button" class="search-clear" id="searchClearBtn" aria-label="清空搜索">✕</button>
+      <input id="searchInput" type="text" placeholder="${escapeHtml(t.searchPlaceholder)}" aria-label="${escapeHtml(t.searchAria)}" />
+      <button type="button" class="search-clear" id="searchClearBtn" aria-label="${escapeHtml(t.clearSearchAria)}">✕</button>
     `;
 
     const inp = right.querySelector('#searchInput');
@@ -4324,6 +4765,7 @@
   }
 
   function renderBotTable() {
+    const t = L();
     const table = document.getElementById('botTable');
     table.innerHTML = '';
 
@@ -4356,14 +4798,14 @@
       return true;
     });
 
-    /* 表头（5 列：勾选 / Bot / 今日 Token / 当前线上 / 目标配置） */
+    /* Table header (5 columns: Checkbox / Bot / Today Tokens / Live / Target) */
     const header = document.createElement('div');
     header.className = 'bot-row header';
 
     const allCb = document.createElement('input');
     allCb.type = 'checkbox';
     allCb.className = 'orca-check';
-    allCb.setAttribute('aria-label', '全选当前列表');
+    allCb.setAttribute('aria-label', t.thSelectAllAria);
     allCb.disabled = visibleBots.length === 0;
     const selectedVisibleCount = visibleBots.filter((b) => selectedBots.has(b.name)).length;
     allCb.checked = visibleBots.length > 0 && selectedVisibleCount === visibleBots.length;
@@ -4377,18 +4819,18 @@
     header.appendChild(allCb);
 
     const thBot = document.createElement('div');
-    thBot.textContent = 'Bot';
+    thBot.textContent = t.thBot;
     header.appendChild(thBot);
 
     const thTokens = document.createElement('div');
     thTokens.className = 'th-num';
-    thTokens.textContent = '今日 Token';
-    thTokens.title = '本地时区今日 00:00 至今该 Bot 的累计 Token 消耗';
+    thTokens.textContent = t.thTodayTokens;
+    thTokens.title = t.thTodayTokensTitle;
     header.appendChild(thTokens);
 
     const thLive = document.createElement('div');
     thLive.className = 'th-with-info';
-    thLive.innerHTML = `<span>当前线上</span><button type="button" class="info-hint-btn" id="legendHintBtn" aria-label="查看当前线上推理等级图例">?</button>`;
+    thLive.innerHTML = `<span>${escapeHtml(t.thLive)}</span><button type="button" class="info-hint-btn" id="legendHintBtn" aria-label="${escapeHtml(t.thLiveLegendAria)}">?</button>`;
     const legendBtn = thLive.querySelector('#legendHintBtn');
     legendBtn.onmouseenter = () => showLegendTooltip(legendBtn);
     legendBtn.onmouseleave = hideTooltip;
@@ -4397,7 +4839,7 @@
     header.appendChild(thLive);
 
     const thTarget = document.createElement('div');
-    thTarget.textContent = '目标配置';
+    thTarget.textContent = t.thTarget;
     header.appendChild(thTarget);
 
     table.appendChild(header);
@@ -4407,7 +4849,7 @@
       loadingEl.className = 'bot-empty';
       loadingEl.innerHTML = `
         <svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>
-        <span>正在读取本机 Bot 配置与引擎目录…</span>
+        <span>${escapeHtml(t.loadingBots)}</span>
       `;
       table.appendChild(loadingEl);
       return;
@@ -4417,13 +4859,13 @@
       const empty = document.createElement('div');
       empty.className = 'bot-empty';
       if (botList.length === 0) {
-        empty.innerHTML = `<span>本机暂未检测到 Orca Bot</span>`;
+        empty.innerHTML = `<span>${escapeHtml(t.noBotsFound)}</span>`;
       } else {
-        empty.innerHTML = `<span>当前筛选条件下暂无匹配 Bot</span>`;
+        empty.innerHTML = `<span>${escapeHtml(t.noMatchingBots)}</span>`;
         const rst = document.createElement('button');
         rst.type = 'button';
         rst.className = 'quick-sel-link';
-        rst.textContent = '重置筛选';
+        rst.textContent = t.resetFilters;
         rst.onclick = () => {
           activeFilter = 'all';
           searchQuery = '';
@@ -4449,12 +4891,12 @@
         + (bot.paused ? ' is-paused' : '');
       row.dataset.bot = bot.name;
 
-      /* 列 1：勾选 */
+      /* Col 1: Selection checkbox */
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.className = 'orca-check';
       cb.checked = selectedBots.has(bot.name);
-      cb.setAttribute('aria-label', `勾选 ${bot.name}`);
+      cb.setAttribute('aria-label', t.selectBotAria(bot.name));
       cb.onchange = () => {
         closePopover(false);
         if (cb.checked) selectedBots.add(bot.name);
@@ -4463,23 +4905,23 @@
       };
       row.appendChild(cb);
 
-      /* 列 2：Bot 头像 + 运行/暂停状态点 + 名称 + 角色标签 + 跳转主页按钮 */
+      /* Col 2: Bot avatar + status dot + name + quick-jump button */
       const nameCell = document.createElement('div');
       nameCell.className = 'bot-cell';
 
       const identity = document.createElement('div');
       identity.className = 'bot-identity';
       identity.tabIndex = 0;
-      identity.setAttribute('aria-label', `${bot.name}${bot.tag ? ' ' + bot.tag : ''}，${bot.paused ? '已暂停' : '运行中'}，悬停查看速览卡`);
+      identity.setAttribute('aria-label', t.botIdentityAria(bot.name, bot.tag, bot.paused));
       identity.innerHTML = `
-        <span class="bot-avatar-wrap" title="${bot.paused ? '已暂停' : '运行中'}">
+        <span class="bot-avatar-wrap" title="${escapeHtml(bot.paused ? t.statusPaused : t.statusRunning)}">
           ${renderBotAvatarVisualHTML(bot)}
           <span class="bot-status-dot ${bot.paused ? 'is-paused' : 'is-running'}" aria-hidden="true"></span>
         </span>
         <span class="bot-name-wrap">
           <span class="bot-name">${escapeHtml(bot.name)}</span>
           ${bot.tag ? `<span class="bot-tag">${escapeHtml(bot.tag)}</span>` : ''}
-          ${bot.paused ? '<span class="bot-paused-badge">已暂停</span>' : ''}
+          ${bot.paused ? `<span class="bot-paused-badge">${escapeHtml(t.statusPaused)}</span>` : ''}
         </span>
       `;
       identity.onmouseenter = () => scheduleBotCardOpen(identity, bot);
@@ -4491,8 +4933,8 @@
       const jumpBtn = document.createElement('button');
       jumpBtn.type = 'button';
       jumpBtn.className = 'bot-jump-btn';
-      jumpBtn.title = `一键跳转到「${bot.name}」主页`;
-      jumpBtn.setAttribute('aria-label', `一键跳转到 ${bot.name} 主页`);
+      jumpBtn.title = t.jumpHomeTitle(bot.name);
+      jumpBtn.setAttribute('aria-label', t.jumpHomeAria(bot.name));
       jumpBtn.innerHTML = svgExternalJump(12.5);
       jumpBtn.onclick = async (e) => {
         e.stopPropagation();
@@ -4504,11 +4946,12 @@
         try {
           await window.orca.plugin.request('switcher.openBotHome', {
             botName: bot.name,
-            homeChatId: bot.homeChatId || null
+            homeChatId: bot.homeChatId || null,
+            locale: getPanelLocaleTag()
           });
-          showSuccessNotice(`已跳转到「${bot.name}」主页`);
+          showSuccessNotice(L().jumpHomeOk(bot.name));
         } catch (err) {
-          showFeedback(true, `跳转「${bot.name}」主页失败`, err && err.message ? err.message : String(err));
+          showFeedback(true, L().jumpHomeFailed(bot.name), err && err.message ? err.message : String(err));
         } finally {
           jumpBtn.disabled = false;
           jumpBtn.innerHTML = svgExternalJump(12.5);
@@ -4518,14 +4961,14 @@
 
       row.appendChild(nameCell);
 
-      /* 列 3：今日 Token（右对齐等宽紧凑数值） */
+      /* Col 3: Today's Tokens (persistent right-aligned tabular readout) */
       const tokenCell = document.createElement('div');
       tokenCell.className = 'token-cell';
       tokenCell.tabIndex = 0;
       const tk = bot.todayTokens;
       const tokenText = tk ? formatCompactTokens(tk.total, tk.status) : '—';
       const isMutedToken = !tk || tk.status === 'unavailable' || tk.total <= 0;
-      tokenCell.setAttribute('aria-label', `${bot.name} 今日 Token：${tokenText}`);
+      tokenCell.setAttribute('aria-label', t.tokenCellAria(bot.name, tokenText));
       tokenCell.innerHTML = `<span class="token-val${isMutedToken ? ' is-muted' : ''}">${escapeHtml(tokenText)}</span>`;
       tokenCell.onmouseenter = () => showTokenTooltip(tokenCell, bot);
       tokenCell.onmouseleave = hideTooltip;
@@ -4533,14 +4976,14 @@
       tokenCell.onblur = hideTooltip;
       row.appendChild(tokenCell);
 
-      /* 列 4：当前线上（引擎图标 + 去前缀模型名 + 语义色阶分段能量胶囊）+ 变更箭头 */
+      /* Col 4: Live config (engine icon + prefix-stripped model name + semantic effort meter) + diff arrow */
       const liveCell = document.createElement('div');
       liveCell.className = 'live-cell';
 
       const glyph = document.createElement('div');
       glyph.className = 'live-glyph';
       glyph.tabIndex = 0;
-      glyph.setAttribute('aria-label', `当前线上：${formatFullCfg(orig)}`);
+      glyph.setAttribute('aria-label', t.liveCellAria(formatFullCfg(orig)));
       glyph.innerHTML = `
         <span class="live-model-wrap">
           ${origEngVis.renderIcon(14)}
@@ -4562,7 +5005,7 @@
       liveCell.appendChild(arrow);
       row.appendChild(liveCell);
 
-      /* 列 4：三合一原生触发钮 + 单行还原按钮 */
+      /* Col 5: Target 3-in-1 combo trigger + single-row revert */
       const targetCell = document.createElement('div');
       targetCell.className = 'target-cell';
 
@@ -4570,7 +5013,7 @@
       const trigger = createComboTrigger(cur, {
         isChanged,
         isOpen: isThisOpen,
-        ariaLabel: `为 ${bot.name} 选择模型与推理等级，当前为 ${formatFullCfg(cur)}`,
+        ariaLabel: t.targetTriggerAria(bot.name, formatFullCfg(cur)),
         onClick: (el) => openPopover('bot', bot.name, el)
       });
       targetCell.appendChild(trigger);
@@ -4579,8 +5022,8 @@
       revertRowBtn.type = 'button';
       revertRowBtn.className = 'row-revert-btn';
       revertRowBtn.tabIndex = isChanged ? 0 : -1;
-      revertRowBtn.title = `仅还原「${bot.name}」为当前线上配置（${formatFullCfg(orig)}）`;
-      revertRowBtn.setAttribute('aria-label', `还原 ${bot.name}`);
+      revertRowBtn.title = t.revertRowTitle(bot.name, formatFullCfg(orig));
+      revertRowBtn.setAttribute('aria-label', t.revertRowAria(bot.name));
       revertRowBtn.textContent = '↩';
       revertRowBtn.onclick = (e) => {
         e.stopPropagation();
@@ -4599,6 +5042,7 @@
   }
 
   function renderAll() {
+    applyStaticLocaleChrome();
     renderTopbar();
     renderFeedbackBanner();
     renderPresets();
@@ -4606,10 +5050,14 @@
     renderBotTable();
   }
 
-  /* ========= 与 Worker 同步状态 ========= */
+  /* ========= Sync state with worker ========= */
   function hydrateFromState(state, opts = {}) {
     const { preservePendingDrafts = true } = opts;
     const prevChanged = new Set(getChangedBots().map((b) => b.name));
+
+    if (typeof state.orcaUiLanguage === 'string' && state.orcaUiLanguage.trim()) {
+      workerOrcaUiLanguage = state.orcaUiLanguage.trim();
+    }
 
     engineCatalog = normalizeEngineCatalog(state.engines || []);
     usageByAgent = state.usage || {};
@@ -4630,13 +5078,13 @@
     applied = nextApplied;
     draft = nextDraft;
 
-    // 清理已不存在的勾选
+    // Remove selections for bots that no longer exist
     const validNames = new Set(botList.map((b) => b.name));
     selectedBots.forEach((name) => {
       if (!validNames.has(name)) selectedBots.delete(name);
     });
 
-    // 确保 batchDraft 指向当前目录中存在的默认模型（首次加载时）
+    // Ensure batchDraft points to an existing default engine/model in catalog
     if (engineCatalog.length > 0 && !findEngine(batchDraft.agent)) {
       const firstEng = engineCatalog[0];
       const firstModel = firstEng.models.find((m) => m.isDefault) || firstEng.models[0];
@@ -4650,7 +5098,7 @@
     }
 
     if (Array.isArray(state.warnings) && state.warnings.length > 0 && !feedbackBanner) {
-      showFeedback(false, '部分数据读取降级', state.warnings.join('；'));
+      showFeedback(false, L().partialFallbackTitle, state.warnings.join(L().listSep));
     }
 
     isLoading = false;
@@ -4663,22 +5111,25 @@
     const icon = document.getElementById('refreshIcon');
     if (icon) icon.classList.add('spin');
     try {
-      const state = await window.orca.plugin.request('switcher.getState', { refreshCatalog });
+      const state = await window.orca.plugin.request('switcher.getState', {
+        refreshCatalog,
+        locale: getPanelLocaleTag()
+      });
       hydrateFromState(state, { preservePendingDrafts: true });
       if (showNotice && getChangedBots().length === 0) {
-        showSuccessNotice(`已同步 ${botList.length} 个 Bot 线上状态与用量`);
+        showSuccessNotice(L().syncedNotice(botList.length));
       }
     } catch (err) {
       isLoading = false;
       renderAll();
-      showFeedback(true, '读取 Bot 状态失败', err && err.message ? err.message : String(err));
+      showFeedback(true, L().loadFailedTitle, err && err.message ? err.message : String(err));
     } finally {
       isRefreshing = false;
       if (icon) icon.classList.remove('spin');
     }
   }
 
-  /* ========= 顶栏控制事件 ========= */
+  /* ========= Topbar control handlers ========= */
   document.getElementById('revertAllBtn').onclick = () => {
     if (isSwitching || getChangedBots().length === 0) return;
     closePopover(false);
@@ -4706,7 +5157,9 @@
     });
 
     try {
-      const payload = targetPreset ? { changes, presetName: targetPreset.name } : { changes };
+      const payload = targetPreset
+        ? { changes, presetName: targetPreset.name, locale: getPanelLocaleTag() }
+        : { changes, locale: getPanelLocaleTag() };
       const res = await window.orca.plugin.request(
         'switcher.applyChanges',
         payload,
@@ -4718,7 +5171,7 @@
         (summary.results || []).filter((r) => !r.ok && !r.skipped).map((r) => r.botName)
       );
 
-      // 只保留失败项的草稿方便重试，成功项直接同步为最新线上状态
+      // Keep drafts only for failed items so the user can retry cleanly
       const failedDrafts = {};
       failedNames.forEach((name) => {
         if (draft[name]) failedDrafts[name] = clone(draft[name]);
@@ -4731,25 +5184,26 @@
       });
       renderAll();
 
+      const t = L();
       if (summary.failed > 0) {
         const errLines = (summary.results || [])
           .filter((r) => !r.ok && !r.skipped)
-          .map((r) => `${r.botName}：${r.error || '切换失败'}`);
+          .map((r) => `${r.botName}: ${r.error || t.switchItemFallbackErr}`);
         showFeedback(
           true,
-          `切换部分完成：成功 ${summary.succeeded} 项，失败 ${summary.failed} 项`,
-          errLines.join('；')
+          t.switchPartialTitle(summary.succeeded, summary.failed),
+          errLines.join(t.listSep)
         );
       } else {
         const note = targetPreset
-          ? `已切换至 ${targetPreset.name}（${summary.succeeded} 项）`
-          : `已切换 ${summary.succeeded} 项配置`;
+          ? t.switchPresetOk(targetPreset.name, summary.succeeded)
+          : t.switchCustomOk(summary.succeeded);
         showSuccessNotice(note);
       }
     } catch (err) {
       isSwitching = false;
       renderTopbar();
-      showFeedback(true, '执行切换失败', err && err.message ? err.message : String(err));
+      showFeedback(true, L().switchFailedTitle, err && err.message ? err.message : String(err));
     }
   };
 

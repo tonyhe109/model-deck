@@ -1,4 +1,6 @@
-// Shared types and panel <-> worker RPC contract for bot-model-switcher.
+// Shared types and panel <-> worker RPC contract for ModelDeck.
+
+import type { LocaleSource, UiLocale } from './i18n.ts'
 
 export type BotConfig = {
   agent: string
@@ -117,16 +119,20 @@ export type SwitcherState = {
   usage: Record<string, EngineUsage>
   presets: Preset[]
   warnings: string[]
+  locale: UiLocale
+  localeSource: LocaleSource
+  orcaUiLanguage: string | null
   refreshedAt: number
 }
 
 declare module 'orca' {
   interface PluginRequests {
     'switcher.getState': {
-      input: { refreshCatalog?: boolean } | undefined
+      input: { refreshCatalog?: boolean; locale?: string } | undefined
       output: SwitcherState
     }
     'switcher.refreshCatalog': {
+      input: { locale?: string } | undefined
       output: {
         engines: EngineCatalogEntry[]
         usage: Record<string, EngineUsage>
@@ -138,6 +144,7 @@ declare module 'orca' {
       input: {
         changes: Record<string, BotConfig>
         presetName?: string
+        locale?: string
       }
       output: {
         summary: SwitchSummary
@@ -149,6 +156,7 @@ declare module 'orca' {
         name: string
         entries: Record<string, BotConfig>
         overwrite?: boolean
+        locale?: string
       }
       output: {
         preset: Preset
@@ -156,14 +164,11 @@ declare module 'orca' {
       }
     }
     'switcher.deletePreset': {
-      input: { id: string }
-      output: { presets: Preset[] }
-    }
-    'switcher.restoreBuiltins': {
+      input: { id: string; locale?: string }
       output: { presets: Preset[] }
     }
     'switcher.openBotHome': {
-      input: { botName: string; homeChatId?: string | null }
+      input: { botName: string; homeChatId?: string | null; locale?: string }
       output: { opened: boolean; mode: 'home_chat' | 'new_window'; botName: string }
     }
   }

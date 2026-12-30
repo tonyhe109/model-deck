@@ -12,6 +12,7 @@ import {
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as zlib from 'node:zlib'
+import { getWorkerStrings, type UiLocale } from './i18n.ts'
 import type { BotTodayTokens } from './protocol.ts'
 
 export type TokenProviderId = 'antigravity' | 'codex' | 'claude' | 'pi'
@@ -59,6 +60,7 @@ export type CollectBotTokensOptions = {
   now?: Date
   sqliteBin?: string
   disableCache?: boolean
+  locale?: UiLocale
 }
 
 const SUPPORTED_ENGINE_IDS = new Set(['antigravity', 'agy', 'codex', 'claude', 'claude-code', 'pi'])
@@ -1113,6 +1115,7 @@ export async function collectBotTodayTokens(
   const appDataDir = options?.appDataDir ?? defaultAppDataDir(homeDir)
   const sqliteBin = options?.sqliteBin ?? defaultSqliteBin()
   const disableCache = Boolean(options?.disableCache)
+  const strings = getWorkerStrings(options?.locale ?? 'en')
   const { startMs, endMs, dayKey } = resolveLocalDayWindow(options?.now ?? new Date())
 
   const asdDb = join(appDataDir, 'agent-session-domain.db')
@@ -1169,7 +1172,11 @@ export async function collectBotTodayTokens(
       for (const bot of bots) {
         byBotId.set(bot.id, createEmptyBotTodayTokens('unavailable'))
       }
-      warnings.push(`读取会话归属索引失败，暂无法统计今日 Token（${sessionsRes.reason instanceof Error ? sessionsRes.reason.message : String(sessionsRes.reason)}）`)
+      warnings.push(
+        strings.warnTokenIndexFailed(
+          sessionsRes.reason instanceof Error ? sessionsRes.reason.message : String(sessionsRes.reason)
+        )
+      )
       return { byBotId, warnings }
     }
 
@@ -1183,7 +1190,7 @@ export async function collectBotTodayTokens(
     for (const bot of bots) {
       byBotId.set(bot.id, createEmptyBotTodayTokens('unavailable'))
     }
-    warnings.push(`统计今日 Token 失败（${error instanceof Error ? error.message : String(error)}）`)
+    warnings.push(strings.warnTokenCollectFailed(error instanceof Error ? error.message : String(error)))
     return { byBotId, warnings }
   }
 
