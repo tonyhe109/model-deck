@@ -61,11 +61,19 @@ function execFileAsync(
 }
 
 export function resolveOrcaBin(): string {
-  const fromEnv = process.env.ORCA_CLI_PATH?.trim()
-  if (fromEnv) return fromEnv
+  const fromPath = process.env.ORCA_CLI_PATH?.trim()
+  if (fromPath) return fromPath
+  const fromCommand = process.env.ORCA_CLI_COMMAND?.trim()
+  if (fromCommand) return fromCommand
+  const fromBinDir = process.env.ORCA_CLI_BIN_DIR?.trim()
+  if (fromBinDir) {
+    const candidate = join(fromBinDir, process.platform === 'win32' ? 'orca.cmd' : 'orca')
+    if (existsSync(candidate)) return candidate
+  }
   if (process.platform === 'darwin') {
     const candidates = [
       '/Applications/Orca.app/Contents/Resources/bin/orca',
+      join(homedir(), 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca'),
       '/opt/homebrew/bin/orca',
       '/usr/local/bin/orca'
     ]
@@ -84,7 +92,7 @@ export function resolveSqliteBin(): string {
 }
 
 export function resolveOrcaAppDataDir(): string {
-  const custom = process.env.ORCA_APP_DATA_DIR?.trim()
+  const custom = process.env.ORCA_APP_DATA_DIR?.trim() || process.env.ORCA_USER_DATA_PATH?.trim()
   if (custom) return custom
   const home = homedir()
   if (process.platform === 'darwin') {
@@ -203,7 +211,10 @@ export async function readProfileBotLaunchesFromDb(
       const options = launch && isRecord(launch.options) ? launch.options : null
       const model = launch && typeof launch.model === 'string' ? launch.model.trim() : ''
       const effort = options && typeof options.effort === 'string' ? options.effort.trim() : ''
-      const sidebarOrder = typeof item.sidebarOrder === 'number' ? item.sidebarOrder : 999
+      const sidebarOrder =
+        typeof item.sidebarOrder === 'number' && Number.isFinite(item.sidebarOrder)
+          ? item.sidebarOrder
+          : 999
       const entry: ProfileBotLaunch = { id, name, model, effort, sidebarOrder }
       if (id) byId.set(id, entry)
       if (name) byName.set(name, entry)
@@ -358,7 +369,10 @@ export function parseAccountListUsage(result: unknown): Record<string, EngineUsa
       accountLabel,
       primary,
       windows,
-      updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : Date.now(),
+      updatedAt:
+        typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+          ? entry.updatedAt
+          : Date.now(),
       error: typeof entry.error === 'string' ? entry.error : null
     }
   }
@@ -366,7 +380,7 @@ export function parseAccountListUsage(result: unknown): Record<string, EngineUsa
   return usageByAgent
 }
 
-function normalizeModelCatalog(rawModels: unknown): ModelCatalogEntry[] {
+export function normalizeModelCatalog(rawModels: unknown): ModelCatalogEntry[] {
   if (!Array.isArray(rawModels)) return []
   const models: ModelCatalogEntry[] = []
   for (const item of rawModels) {
@@ -377,22 +391,30 @@ function normalizeModelCatalog(rawModels: unknown): ModelCatalogEntry[] {
         if (typeof eff === 'string' && eff.trim()) {
           efforts.push({ value: eff.trim(), label: eff.trim() })
         } else if (isRecord(eff) && typeof eff.value === 'string' && eff.value.trim()) {
-          efforts.push({
+          const effortEntry: EffortOption = {
             value: eff.value.trim(),
-            label: typeof eff.label === 'string' && eff.label.trim() ? eff.label.trim() : eff.value.trim(),
-            description: typeof eff.description === 'string' ? eff.description : undefined
-          })
+            label: typeof eff.label === 'string' && eff.label.trim() ? eff.label.trim() : eff.value.trim()
+          }
+          if (typeof eff.description === 'string' && eff.description.trim()) {
+            effortEntry.description = eff.description
+          }
+          efforts.push(effortEntry)
         }
       }
     }
-    models.push({
+    const modelEntry: ModelCatalogEntry = {
       id: item.id.trim(),
       label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : item.id.trim(),
-      description: typeof item.description === 'string' ? item.description : undefined,
       isDefault: Boolean(item.isDefault),
-      efforts,
-      defaultEffort: typeof item.defaultEffort === 'string' ? item.defaultEffort.trim() : undefined
-    })
+      efforts
+    }
+    if (typeof item.description === 'string' && item.description.trim()) {
+      modelEntry.description = item.description
+    }
+    if (typeof item.defaultEffort === 'string' && item.defaultEffort.trim()) {
+      modelEntry.defaultEffort = item.defaultEffort.trim()
+    }
+    models.push(modelEntry)
   }
   return models
 }

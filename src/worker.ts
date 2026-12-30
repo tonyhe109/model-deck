@@ -31,6 +31,32 @@ function makeCodedError(code: string, message: string): Error & { code: string }
   return err
 }
 
+/**
+ * Strip `undefined` object properties and normalize non-finite numbers so every
+ * value returned from `orca.panels.handle` or sent via `orca.panels.post` passes
+ * Orca's strict JSON runtime validation.
+ */
+export function toStrictJson<T>(value: T): T {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value
+  }
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : null) as unknown as T
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : toStrictJson(item))) as unknown as T
+  }
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {}
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val === undefined) continue
+      out[key] = toStrictJson(val)
+    }
+    return out as T
+  }
+  return null as unknown as T
+}
+
 export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): void {
   let cachedEngines: EngineCatalogEntry[] | null = null
   let cachedCatalogWarnings: string[] = []
@@ -197,12 +223,12 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       failed,
       skipped,
       results,
-      presetName
+      ...(typeof presetName === 'string' && presetName.trim() ? { presetName: presetName.trim() } : {})
     }
 
-    const state = await buildState({ refreshCatalog: false })
+    const state = toStrictJson(await buildState({ refreshCatalog: false }))
     orca.panels.post('switcher.stateChanged', state)
-    return { summary, state }
+    return toStrictJson({ summary, state })
   }
 
   async function applyPresetById(presetId: string): Promise<string> {
@@ -231,7 +257,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
         skippedNewBots.length > 0
           ? `全部匹配 Bot 已是「${preset.name}」（跳过未收录 Bot：${skippedNewBots.join('、')}）`
           : `全部 ${bots.length} 个 Bot 已处于「${preset.name}」配置，无需切换`
-      const state = await buildState({ refreshCatalog: false })
+      const state = toStrictJson(await buildState({ refreshCatalog: false }))
       orca.panels.post('switcher.stateChanged', state)
     } else {
       const { summary } = await applyChanges(changes, preset.name)
@@ -265,18 +291,18 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
 
   // Panel RPC handlers
   orca.panels.handle('switcher.getState', async (input) => {
-    return buildState({ refreshCatalog: Boolean(input?.refreshCatalog) })
+    return toStrictJson(await buildState({ refreshCatalog: Boolean(input?.refreshCatalog) }))
   })
 
   orca.panels.handle('switcher.refreshCatalog', async () => {
-    return refreshCatalogAndUsage()
+    return toStrictJson(await refreshCatalogAndUsage())
   })
 
   orca.panels.handle('switcher.applyChanges', async (input) => {
     if (!input || typeof input.changes !== 'object' || input.changes === null) {
       throw makeCodedError('invalid_params', '缺少有效的变更配置')
     }
-    return applyChanges(input.changes, input.presetName)
+    return toStrictJson(await applyChanges(input.changes, input.presetName))
   })
 
   orca.panels.handle('switcher.savePreset', async (input) => {
@@ -327,9 +353,9 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     }
 
     const stored = await savePresets(nextPresets)
-    const state = await buildState({ refreshCatalog: false })
+    const state = toStrictJson(await buildState({ refreshCatalog: false }))
     orca.panels.post('switcher.stateChanged', state)
-    return { preset: clonePreset(saved), presets: stored }
+    return toStrictJson({ preset: clonePreset(saved), presets: stored })
   })
 
   orca.panels.handle('switcher.deletePreset', async (input) => {
@@ -340,24 +366,24 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     const presets = await loadPresets()
     const target = presets.find((p) => p.id === id)
     if (!target) {
-      return { presets }
+      return toStrictJson({ presets })
     }
     if (target.builtin) {
       throw makeCodedError('invalid_params', `内置方案「${target.name}」受保护，不可删除`)
     }
     const next = await savePresets(presets.filter((p) => p.id !== id))
-    const state = await buildState({ refreshCatalog: false })
+    const state = toStrictJson(await buildState({ refreshCatalog: false }))
     orca.panels.post('switcher.stateChanged', state)
-    return { presets: next }
+    return toStrictJson({ presets: next })
   })
 
   orca.panels.handle('switcher.restoreBuiltins', async () => {
     const existing = await loadPresets()
     const customOnly = existing.filter((p) => !p.builtin)
     const restored = await savePresets([...createBuiltinPresets(), ...customOnly])
-    const state = await buildState({ refreshCatalog: false })
+    const state = toStrictJson(await buildState({ refreshCatalog: false }))
     orca.panels.post('switcher.stateChanged', state)
-    return { presets: restored }
+    return toStrictJson({ presets: restored })
   })
 
   // Command palette commands

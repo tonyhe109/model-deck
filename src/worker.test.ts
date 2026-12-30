@@ -1,7 +1,10 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import {
   buildBotSetArgs,
+  normalizeModelCatalog,
   parseAccountListUsage,
+  resolveOrcaAppDataDir,
+  resolveOrcaBin,
   type OrcaBackend
 } from './orca-backend.ts'
 import {
@@ -11,7 +14,33 @@ import {
   createBuiltinPresets
 } from './presets.ts'
 import type { BotConfig, BotInfo, EngineCatalogEntry, EngineUsage } from './protocol.ts'
-import { activateWithBackend } from './worker.ts'
+import { activateWithBackend, toStrictJson } from './worker.ts'
+
+function assertStrictJsonValue(value: unknown, path = 'root'): void {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return
+  }
+  if (typeof value === 'number') {
+    assert.ok(Number.isFinite(value), `${path} must be a finite number, got ${String(value)}`)
+    return
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => assertStrictJsonValue(item, `${path}[${idx}]`))
+    return
+  }
+  if (typeof value === 'object' && value !== null) {
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      assert.notEqual(
+        entry,
+        undefined,
+        `${path}.${key} must not be undefined (Orca rejects non-JSON RPC answers)`
+      )
+      assertStrictJsonValue(entry, `${path}.${key}`)
+    }
+    return
+  }
+  assert.fail(`${path} is not a valid JSON value (type: ${typeof value})`)
+}
 
 function createSampleBots(overrides?: Partial<Record<string, BotConfig>>): BotInfo[] {
   const gemini = createBuiltinPresets().find((p) => p.id === BUILTIN_PRESET_IDS.GEMINI)!
@@ -506,4 +535,158 @@ test('commands switch presets, skip unlisted bots, notify user, and open panel',
   assert.deepEqual(fake.openedPanels, ['switcher'])
   assert.equal(worker.refusals.length, 0)
   await worker.deactivate()
+})
+
+test('normalizeModelCatalog omits absent optional fields so RPC answers stay strict JSON', () => {
+  const normalized = normalizeModelCatalog([
+    {
+      id: 'gemini-4-neon',
+      label: 'Gemini Neon',
+      isDefault: true,
+      efforts: [
+        { value: 'low', label: 'Low' },
+        { value: 'high', label: 'High', description: 'Deeper reasoning' },
+        'medium'
+      ]
+    },
+    {
+      id: 'gpt-6.3-astra',
+      label: 'GPT-6.3 Astra',
+      description: 'Default Codex model',
+      defaultEffort: 'medium',
+      isDefault: false,
+      efforts: [{ value: 'medium', label: 'Medium', description: null }]
+    }
+  ])
+
+  assert.equal(normalized.length, 2)
+  assertStrictJsonValue(normalized, 'catalog')
+  assert.equal('description' in normalized[0]!, false)
+  assert.equal('defaultEffort' in normalized[0]!, false)
+  assert.equal('description' in normalized[0]!.efforts[0]!, false)
+  assert.equal(normalized[0]!.efforts[1]!.description, 'Deeper reasoning')
+  assert.equal(normalized[1]!.description, 'Default Codex model')
+  assert.equal(normalized[1]!.defaultEffort, 'medium')
+  assert.equal('description' in normalized[1]!.efforts[0]!, false)
+})
+
+test('worker RPC responses and panel posts never contain undefined own properties', async () => {
+  const catalogWithUndefined: EngineCatalogEntry[] = [
+    {
+      id: 'antigravity',
+      name: 'Antigravity',
+      isDefault: true,
+      models: [
+        {
+          id: 'gemini-4-neon',
+          label: 'Gemini Neon',
+          description: undefined,
+          defaultEffort: undefined,
+          isDefault: true,
+          efforts: [{ value: 'medium', label: 'Medium', description: undefined }]
+        }
+      ]
+    }
+  ]
+
+  const fake = createFakeBackend({ catalog: catalogWithUndefined })
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, fake.backend) },
+    { host }
+  )
+
+  const state = await worker.request('switcher.getState', { refreshCatalog: true })
+  assertStrictJsonValue(state, 'getState')
+
+  const refreshed = await worker.request('switcher.refreshCatalog')
+  assertStrictJsonValue(refreshed, 'refreshCatalog')
+
+  // Switching without presetName must omit presetName instead of setting presetName: undefined
+  const appliedCustom = await worker.request('switcher.applyChanges', {
+    changes: {
+      'team - dev': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+    }
+  })
+  assertStrictJsonValue(appliedCustom, 'applyChanges(custom)')
+  assert.equal('presetName' in appliedCustom.summary, false)
+
+  // Switching with presetName keeps it cleanly
+  const appliedPreset = await worker.request('switcher.applyChanges', {
+    changes: {
+      'team - dev': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+    },
+    presetName: 'Gemini 标准'
+  })
+  assertStrictJsonValue(appliedPreset, 'applyChanges(preset)')
+  assert.equal(appliedPreset.summary.presetName, 'Gemini 标准')
+
+  const saved = await worker.request('switcher.savePreset', {
+    name: '测试方案',
+    entries: {
+      'team - dev': { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+    }
+  })
+  assertStrictJsonValue(saved, 'savePreset')
+
+  const deleted = await worker.request('switcher.deletePreset', { id: saved.preset.id })
+  assertStrictJsonValue(deleted, 'deletePreset')
+
+  const restored = await worker.request('switcher.restoreBuiltins')
+  assertStrictJsonValue(restored, 'restoreBuiltins')
+
+  assert.ok(worker.posts.length > 0)
+  for (const [idx, post] of worker.posts.entries()) {
+    assertStrictJsonValue(post.payload, `posts[${idx}]`)
+  }
+  assert.equal(worker.refusals.length, 0)
+  await worker.deactivate()
+})
+
+test('toStrictJson strips undefined keys and normalizes non-finite numbers', () => {
+  const sanitized = toStrictJson({
+    a: 1,
+    b: undefined,
+    c: Number.NaN,
+    d: Number.POSITIVE_INFINITY,
+    nested: { ok: true, missing: undefined },
+    arr: [1, undefined, Number.NEGATIVE_INFINITY]
+  })
+  assertStrictJsonValue(sanitized, 'sanitized')
+  assert.equal('b' in sanitized, false)
+  assert.equal(sanitized.c, null)
+  assert.equal(sanitized.d, null)
+  assert.equal('missing' in sanitized.nested, false)
+  assert.deepEqual(sanitized.arr, [1, null, null])
+})
+
+test('resolveOrcaBin and resolveOrcaAppDataDir respect Orca runtime env vars', () => {
+  const prevPath = process.env.ORCA_CLI_PATH
+  const prevCmd = process.env.ORCA_CLI_COMMAND
+  const prevAppDir = process.env.ORCA_APP_DATA_DIR
+  const prevUserData = process.env.ORCA_USER_DATA_PATH
+  try {
+    delete process.env.ORCA_CLI_PATH
+    process.env.ORCA_CLI_COMMAND = '/custom/bin/orca'
+    assert.equal(resolveOrcaBin(), '/custom/bin/orca')
+
+    process.env.ORCA_CLI_PATH = '/override/bin/orca'
+    assert.equal(resolveOrcaBin(), '/override/bin/orca')
+
+    delete process.env.ORCA_APP_DATA_DIR
+    process.env.ORCA_USER_DATA_PATH = '/tmp/orca-user-data'
+    assert.equal(resolveOrcaAppDataDir(), '/tmp/orca-user-data')
+
+    process.env.ORCA_APP_DATA_DIR = '/tmp/orca-app-data'
+    assert.equal(resolveOrcaAppDataDir(), '/tmp/orca-app-data')
+  } finally {
+    if (prevPath === undefined) delete process.env.ORCA_CLI_PATH
+    else process.env.ORCA_CLI_PATH = prevPath
+    if (prevCmd === undefined) delete process.env.ORCA_CLI_COMMAND
+    else process.env.ORCA_CLI_COMMAND = prevCmd
+    if (prevAppDir === undefined) delete process.env.ORCA_APP_DATA_DIR
+    else process.env.ORCA_APP_DATA_DIR = prevAppDir
+    if (prevUserData === undefined) delete process.env.ORCA_USER_DATA_PATH
+    else process.env.ORCA_USER_DATA_PATH = prevUserData
+  }
 })

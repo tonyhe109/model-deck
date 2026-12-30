@@ -3869,12 +3869,10 @@
     });
 
     try {
+      const payload = targetPreset ? { changes, presetName: targetPreset.name } : { changes };
       const res = await window.orca.plugin.request(
         'switcher.applyChanges',
-        {
-          changes,
-          presetName: targetPreset ? targetPreset.name : undefined
-        },
+        payload,
         { timeoutMs: 120000 }
       );
 
@@ -3951,9 +3949,12 @@
   /* ========= Orca Frame 事件绑定与初始化 ========= */
   if (window.orca) {
     if (typeof window.orca.on === 'function') {
-      window.orca.on('theme', ({ colorScheme }) => {
-        document.documentElement.classList.toggle('dark', colorScheme === 'dark');
-        document.documentElement.classList.toggle('light', colorScheme === 'light');
+      window.orca.on('theme', (payload) => {
+        const colorScheme = payload && payload.colorScheme;
+        if (colorScheme === 'dark' || colorScheme === 'light') {
+          document.documentElement.classList.toggle('dark', colorScheme === 'dark');
+          document.documentElement.classList.toggle('light', colorScheme === 'light');
+        }
       });
     }
     if (window.orca.plugin && typeof window.orca.plugin.on === 'function') {
