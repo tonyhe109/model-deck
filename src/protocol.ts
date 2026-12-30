@@ -8,6 +8,28 @@ export type BotConfig = {
   effort: string
 }
 
+export type HostKind = 'local' | 'remote'
+
+export type HostSource = 'local' | 'environment' | 'paired_server' | 'client'
+
+export type HostSummary = {
+  id: string
+  label: string
+  kind: HostKind
+  environmentSelector: string | null
+  source: HostSource
+  botCount: number
+  online: boolean
+  writable: boolean
+}
+
+export type RemoteAppliedRecord = {
+  agent: string
+  model: string
+  effort: string
+  appliedAt: number
+}
+
 export type BotSoulSource = 'soul_md' | 'specialty' | 'none'
 
 export type BotTodayTokensStatus = 'ok' | 'unavailable'
@@ -40,6 +62,10 @@ export type BotInfo = {
   sidebarOrder: number
   todayTokens: BotTodayTokens
   current: BotConfig
+  hostId?: string
+  hostKind?: HostKind
+  configReadable?: boolean
+  lastApplied?: RemoteAppliedRecord | null
 }
 
 export type EffortOption = {
@@ -93,6 +119,7 @@ export type Preset = {
   id: string
   name: string
   builtin: boolean
+  hostId?: string
   entries: Record<string, BotConfig>
 }
 
@@ -112,11 +139,16 @@ export type SwitchSummary = {
   skipped: number
   results: SwitchItemResult[]
   presetName?: string
+  hostId?: string
 }
 
 export type SwitcherState = {
+  hosts: HostSummary[]
+  activeHostId: string
+  activeHost: HostSummary
   bots: BotInfo[]
   engines: EngineCatalogEntry[]
+  catalogFallback: boolean
   usage: Record<string, EngineUsage>
   presets: Preset[]
   warnings: string[]
@@ -129,13 +161,14 @@ export type SwitcherState = {
 declare module 'orca' {
   interface PluginRequests {
     'switcher.getState': {
-      input: { refreshCatalog?: boolean; locale?: string } | undefined
+      input: { hostId?: string; refreshCatalog?: boolean; locale?: string } | undefined
       output: SwitcherState
     }
     'switcher.refreshCatalog': {
-      input: { locale?: string } | undefined
+      input: { hostId?: string; locale?: string } | undefined
       output: {
         engines: EngineCatalogEntry[]
+        catalogFallback: boolean
         usage: Record<string, EngineUsage>
         warnings: string[]
         refreshedAt: number
@@ -143,6 +176,7 @@ declare module 'orca' {
     }
     'switcher.applyChanges': {
       input: {
+        hostId?: string
         changes: Record<string, BotConfig>
         presetName?: string
         locale?: string
@@ -154,6 +188,7 @@ declare module 'orca' {
     }
     'switcher.savePreset': {
       input: {
+        hostId?: string
         name: string
         entries: Record<string, BotConfig>
         overwrite?: boolean
@@ -165,7 +200,7 @@ declare module 'orca' {
       }
     }
     'switcher.deletePreset': {
-      input: { id: string; locale?: string }
+      input: { hostId?: string; id: string; locale?: string }
       output: { presets: Preset[] }
     }
     'switcher.openBotHome': {

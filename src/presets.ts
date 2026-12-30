@@ -2,6 +2,7 @@ import { getWorkerStrings, type UiLocale } from './i18n.ts'
 import type { BotConfig, BotInfo, Preset } from './protocol.ts'
 
 export const PRESETS_STORAGE_KEY = 'model-deck.presets.v1'
+export const REMOTE_APPLIED_STORAGE_KEY = 'model-deck.remote-applied.v1'
 
 export function cloneBotConfig(cfg: BotConfig): BotConfig {
   return {
@@ -16,12 +17,16 @@ export function clonePreset(preset: Preset): Preset {
   for (const [botName, cfg] of Object.entries(preset.entries)) {
     entries[botName] = cloneBotConfig(cfg)
   }
-  return {
+  const cloned: Preset = {
     id: preset.id,
     name: preset.name,
     builtin: false,
     entries
   }
+  if (typeof preset.hostId === 'string' && preset.hostId.trim() && preset.hostId.trim() !== 'local') {
+    cloned.hostId = preset.hostId.trim()
+  }
+  return cloned
 }
 
 export function sameBotConfig(a: BotConfig | undefined, b: BotConfig | undefined): boolean {
@@ -60,16 +65,30 @@ export function normalizeStoredPresets(stored: unknown): Preset[] {
       const entries = normalizeEntries(item.entries)
       if (Object.keys(entries).length === 0) continue
       seenIds.add(id)
-      presets.push({
+      const hostId =
+        typeof item.hostId === 'string' && item.hostId.trim() && item.hostId.trim() !== 'local'
+          ? item.hostId.trim()
+          : undefined
+      const preset: Preset = {
         id,
         name,
         builtin: false,
         entries
-      })
+      }
+      if (hostId) preset.hostId = hostId
+      presets.push(preset)
     }
   }
 
   return presets
+}
+
+export function filterPresetsForHost(presets: readonly Preset[], hostId: string): Preset[] {
+  const normalizedHostId = hostId.trim() || 'local'
+  return presets.filter((p) => {
+    const presetHost = typeof p.hostId === 'string' && p.hostId.trim() ? p.hostId.trim() : 'local'
+    return presetHost === normalizedHostId
+  })
 }
 
 export function sortBots(bots: BotInfo[]): BotInfo[] {

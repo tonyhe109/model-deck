@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   collectBotTodayTokens,
@@ -22,9 +22,13 @@ import type {
   EffortOption,
   EngineCatalogEntry,
   EngineUsage,
+  HostSource,
+  HostSummary,
   ModelCatalogEntry,
   UsageWindow
 } from './protocol.ts'
+
+export const LOCAL_HOST_ID = 'local'
 
 export type ProfileBotLaunch = {
   id?: string
@@ -38,12 +42,45 @@ export type ProfileBotLaunch = {
   sidebarOrder: number
 }
 
+export type DiscoveredRemoteHost = {
+  summary: HostSummary
+  rawBots: Record<string, unknown>[] | null
+}
+
+export type MultiHostDiscoveryResult = {
+  localHost: HostSummary
+  localRawBots: Record<string, unknown>[]
+  remoteHosts: DiscoveredRemoteHost[]
+  hosts: HostSummary[]
+}
+
 export interface OrcaBackend {
   listBots(locale?: UiLocale): Promise<{ bots: BotInfo[]; warnings: string[] }>
-  listCatalog(locale?: UiLocale): Promise<{ engines: EngineCatalogEntry[]; warnings: string[] }>
+  listHosts?(locale?: UiLocale): Promise<{
+    hosts: HostSummary[]
+    localBots: BotInfo[]
+    remoteBotsByHost: Record<string, BotInfo[]>
+    warnings: string[]
+  }>
+  listRemoteBots?(
+    host: HostSummary,
+    locale?: UiLocale
+  ): Promise<{ bots: BotInfo[]; online: boolean; warnings: string[] }>
+  listCatalog(
+    locale?: UiLocale,
+    environmentSelector?: string | null
+  ): Promise<{ engines: EngineCatalogEntry[]; warnings: string[]; catalogFallback?: boolean }>
   listUsage(locale?: UiLocale): Promise<{ usage: Record<string, EngineUsage>; warnings: string[] }>
-  setBotConfig(botName: string, target: BotConfig, previous?: BotConfig): Promise<void>
-  openBotHome(botName: string, homeChatId?: string | null): Promise<{ opened: boolean; mode: 'home_chat' | 'new_window' }>
+  setBotConfig(
+    botName: string,
+    target: BotConfig,
+    previous?: BotConfig,
+    environmentSelector?: string | null
+  ): Promise<void>
+  openBotHome(
+    botName: string,
+    homeChatId?: string | null
+  ): Promise<{ opened: boolean; mode: 'home_chat' | 'new_window' }>
   openPanel(panelId: string): Promise<void>
   readOrcaUiLanguage?(): Promise<string | null>
 }
@@ -56,6 +93,7 @@ export type OrcaJsonRunner = (
 
 export type CreateOrcaBackendOptions = {
   runJson?: OrcaJsonRunner
+  localMachineName?: string | null
 }
 
 type ExecResult = { stdout: string; stderr: string }
@@ -356,6 +394,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function cleanStr(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function cleanMachineLabel(raw: string | null | undefined): string {
+  const cleaned = cleanStr(raw).replace(/\.local$/i, '').trim()
+  return cleaned || 'This Mac'
+}
+
 function parseJsonResponse(raw: string, locale: UiLocale = 'en'): Record<string, unknown> {
   const s = getWorkerStrings(locale)
   const trimmed = raw.trim()
@@ -502,6 +549,424 @@ export async function readProfileBotLaunchesFromDb(
       byName,
       warning: s.warnReadProfileDbFailed(msg)
     }
+  }
+}
+
+function extractBotRecords(rawList: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(rawList)) return []
+  return rawList.filter(
+    (item): item is Record<string, unknown> => isRecord(item) && cleanStr(item.name).length > 0
+  )
+}
+
+function extractInlineRemoteMarker(raw: Record<string, unknown>): {
+  selector: string | null
+  label: string
+  source: HostSource
+  writable: boolean
+} | null {
+  const onEnv = cleanStr(raw.environment) || cleanStr(raw.on) || cleanStr(raw.server)
+  if (onEnv && onEnv.toLowerCase() !== 'local') {
+    return {
+      selector: onEnv,
+      label: cleanStr(raw.serverName) || cleanStr(raw.environmentName) || onEnv,
+      source: 'paired_server',
+      writable: true
+    }
+  }
+  const onClient = cleanStr(raw.onClient)
+  if (onClient) {
+    return {
+      selector: null,
+      label: cleanStr(raw.clientName) || onClient,
+      source: 'client',
+      writable: false
+    }
+  }
+  if (raw.remote === true) {
+    const fallbackLabel = cleanStr(raw.hostName) || cleanStr(raw.host) || 'Remote'
+    return {
+      selector: cleanStr(raw.environmentSelector) || null,
+      label: fallbackLabel,
+      source: 'paired_server',
+      writable: Boolean(cleanStr(raw.environmentSelector))
+    }
+  }
+  return null
+}
+
+function normalizeRemoteOnlineFlag(raw: Record<string, unknown>): boolean {
+  if (raw.online === false || raw.connected === false || raw.reachable === false || raw.unreachable === true) {
+    return false
+  }
+  const status = cleanStr(raw.status).toLowerCase()
+  if (status === 'offline' || status === 'unreachable' || status === 'disconnected' || status === 'stopped') {
+    return false
+  }
+  return true
+}
+
+/**
+ * Pure multi-host parser combining `orca bot list --json`, `orca environment list --json`,
+ * and `orca host list --json`. Strictly isolates local bots from remote hosts so remote bots
+ * can never leak into the local host list or inherit local profile-state.db defaults.
+ */
+export function parseMultiHostDiscovery(params: {
+  botListResult: unknown
+  environmentListResult?: unknown
+  hostListResult?: unknown
+  localMachineName?: string | null
+}): MultiHostDiscoveryResult {
+  let detectedLocalName = cleanStr(params.localMachineName)
+
+  if (isRecord(params.hostListResult) && Array.isArray(params.hostListResult.hosts)) {
+    for (const h of params.hostListResult.hosts) {
+      if (!isRecord(h)) continue
+      if (cleanStr(h.kind).toLowerCase() === 'local' || cleanStr(h.id) === 'local') {
+        const machineName = cleanStr(h.machineName)
+        const name = cleanStr(h.name)
+        if (machineName) {
+          detectedLocalName = machineName
+          break
+        }
+        if (name && name.toLowerCase() !== 'this machine') {
+          detectedLocalName = name
+          break
+        }
+      }
+    }
+  }
+
+  const localLabel = cleanMachineLabel(detectedLocalName || hostname())
+  const localRawBots: Record<string, unknown>[] = []
+  const remoteList: DiscoveredRemoteHost[] = []
+
+  const findRemoteEntry = (candidates: Array<string | null | undefined>): DiscoveredRemoteHost | null => {
+    const keys = candidates
+      .map((c) => cleanStr(c).toLowerCase())
+      .filter((c) => c.length > 0)
+    if (keys.length === 0) return null
+    for (const item of remoteList) {
+      const existingKeys = [
+        item.summary.id,
+        item.summary.environmentSelector || '',
+        item.summary.label
+      ]
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean)
+      if (keys.some((k) => existingKeys.includes(k) || existingKeys.includes(`env:${k}`) || existingKeys.includes(`client:${k}`))) {
+        return item
+      }
+    }
+    return null
+  }
+
+  const upsertRemoteHost = (spec: {
+    id: string
+    label: string
+    environmentSelector: string | null
+    source: HostSource
+    online: boolean
+    writable: boolean
+    rawBots?: Record<string, unknown>[] | null
+  }): DiscoveredRemoteHost => {
+    const existing = findRemoteEntry([spec.id, spec.environmentSelector, spec.label])
+    if (existing) {
+      if (!existing.summary.environmentSelector && spec.environmentSelector) {
+        existing.summary.environmentSelector = spec.environmentSelector
+        existing.summary.writable = true
+      }
+      if (spec.writable) {
+        existing.summary.writable = true
+      }
+      if (spec.source === 'environment') {
+        existing.summary.source = 'environment'
+      }
+      if (spec.label && (existing.summary.label === existing.summary.environmentSelector || existing.summary.label === existing.summary.id)) {
+        existing.summary.label = spec.label
+      }
+      if (spec.rawBots && spec.rawBots.length > 0) {
+        const prev = existing.rawBots ?? []
+        const seen = new Set(prev.map((b) => cleanStr(b.id) || cleanStr(b.name)))
+        const merged = [...prev]
+        for (const bot of spec.rawBots) {
+          const key = cleanStr(bot.id) || cleanStr(bot.name)
+          if (!seen.has(key)) {
+            seen.add(key)
+            merged.push(bot)
+          }
+        }
+        existing.rawBots = merged
+        existing.summary.botCount = merged.length
+      }
+      if (!spec.online) {
+        existing.summary.online = false
+      }
+      return existing
+    }
+
+    const initialBots = spec.rawBots ? [...spec.rawBots] : null
+    const entry: DiscoveredRemoteHost = {
+      summary: {
+        id: spec.id,
+        label: spec.label,
+        kind: 'remote',
+        environmentSelector: spec.environmentSelector,
+        source: spec.source,
+        botCount: initialBots ? initialBots.length : 0,
+        online: spec.online,
+        writable: spec.writable
+      },
+      rawBots: initialBots
+    }
+    remoteList.push(entry)
+    return entry
+  }
+
+  // 1. Saved paired environments from `orca environment list --json`
+  const rawEnvs = isRecord(params.environmentListResult)
+    ? Array.isArray(params.environmentListResult.environments)
+      ? params.environmentListResult.environments
+      : Array.isArray(params.environmentListResult.items)
+        ? params.environmentListResult.items
+        : []
+    : []
+
+  for (const env of rawEnvs) {
+    if (!isRecord(env)) continue
+    const envId = cleanStr(env.id)
+    const envName = cleanStr(env.name) || cleanStr(env.machineName) || cleanStr(env.label)
+    const selector = envId || envName
+    if (!selector || selector.toLowerCase() === 'local') continue
+    upsertRemoteHost({
+      id: `env:${selector}`,
+      label: envName || selector,
+      environmentSelector: selector,
+      source: 'environment',
+      online: normalizeRemoteOnlineFlag(env),
+      writable: true,
+      rawBots: null
+    })
+  }
+
+  // 2. Paired servers from `orca host list --json` (excluding local & raw SSH hosts)
+  if (isRecord(params.hostListResult) && Array.isArray(params.hostListResult.hosts)) {
+    for (const h of params.hostListResult.hosts) {
+      if (!isRecord(h)) continue
+      const kind = cleanStr(h.kind).toLowerCase()
+      const selectorFlag = cleanStr(h.selector)
+      if (kind === 'local' || cleanStr(h.id) === 'local') continue
+      if (kind === 'ssh' || selectorFlag.startsWith('--host ')) continue
+
+      let envSel = ''
+      const match = selectorFlag.match(/^--environment\s+(.+)$/)
+      if (match && match[1]) {
+        envSel = match[1].trim().replace(/^["']|["']$/g, '')
+      } else if (kind === 'environment' || kind === 'server' || kind === 'paired' || kind === 'paired-server') {
+        envSel = cleanStr(h.id) || cleanStr(h.name)
+      }
+      if (!envSel || envSel.toLowerCase() === 'local') continue
+      const label = cleanStr(h.name) || cleanStr(h.machineName) || envSel
+      upsertRemoteHost({
+        id: `env:${envSel}`,
+        label,
+        environmentSelector: envSel,
+        source: 'environment',
+        online: normalizeRemoteOnlineFlag(h),
+        writable: true,
+        rawBots: null
+      })
+    }
+  }
+
+  // 3. Parse `orca bot list --json`: separate local `bots`, paired servers, unreachable, and `clients`
+  if (isRecord(params.botListResult)) {
+    const rawLocalBots = extractBotRecords(params.botListResult.bots)
+    for (const bot of rawLocalBots) {
+      const remoteMarker = extractInlineRemoteMarker(bot)
+      if (remoteMarker) {
+        const hostId = remoteMarker.selector
+          ? `env:${remoteMarker.selector}`
+          : `client:${remoteMarker.label}`
+        upsertRemoteHost({
+          id: hostId,
+          label: remoteMarker.label,
+          environmentSelector: remoteMarker.selector,
+          source: remoteMarker.source,
+          online: true,
+          writable: remoteMarker.writable,
+          rawBots: [bot]
+        })
+      } else {
+        localRawBots.push(bot)
+      }
+    }
+
+    // Paired server groups if returned under `servers`, `environments`, `paired`, or `remote`
+    const serverContainerKeys = ['servers', 'environments', 'paired', 'pairedServers', 'remote']
+    for (const key of serverContainerKeys) {
+      const arr = params.botListResult[key]
+      if (!Array.isArray(arr)) continue
+      for (const srv of arr) {
+        if (!isRecord(srv)) continue
+        const selector =
+          cleanStr(srv.environment) ||
+          cleanStr(srv.on) ||
+          cleanStr(srv.environmentSelector) ||
+          cleanStr(srv.id) ||
+          cleanStr(srv.name)
+        if (!selector || selector.toLowerCase() === 'local') continue
+        const label = cleanStr(srv.name) || cleanStr(srv.machineName) || selector
+        const bots = extractBotRecords(srv.bots)
+        upsertRemoteHost({
+          id: `env:${selector}`,
+          label,
+          environmentSelector: selector,
+          source: 'paired_server',
+          online: normalizeRemoteOnlineFlag(srv),
+          writable: true,
+          rawBots: bots
+        })
+      }
+    }
+
+    // Unreachable paired servers
+    if (Array.isArray(params.botListResult.unreachable)) {
+      for (const item of params.botListResult.unreachable) {
+        if (typeof item === 'string' && item.trim()) {
+          const name = item.trim()
+          const found = findRemoteEntry([name])
+          if (found) {
+            found.summary.online = false
+          } else {
+            upsertRemoteHost({
+              id: `env:${name}`,
+              label: name,
+              environmentSelector: name,
+              source: 'paired_server',
+              online: false,
+              writable: true,
+              rawBots: []
+            })
+          }
+        } else if (isRecord(item)) {
+          const selector =
+            cleanStr(item.environment) ||
+            cleanStr(item.on) ||
+            cleanStr(item.id) ||
+            cleanStr(item.name)
+          const label = cleanStr(item.name) || selector
+          if (!selector && !label) continue
+          const found = findRemoteEntry([selector, label])
+          if (found) {
+            found.summary.online = false
+          } else {
+            upsertRemoteHost({
+              id: `env:${selector || label}`,
+              label: label || selector,
+              environmentSelector: selector || null,
+              source: 'paired_server',
+              online: false,
+              writable: Boolean(selector),
+              rawBots: []
+            })
+          }
+        }
+      }
+    }
+
+    // Connected paired clients (`clients: [{ name, onClient, bots }]`)
+    if (Array.isArray(params.botListResult.clients)) {
+      for (const client of params.botListResult.clients) {
+        if (!isRecord(client)) continue
+        const onClient = cleanStr(client.onClient) || cleanStr(client.id)
+        const name = cleanStr(client.name) || onClient
+        if (!name && !onClient) continue
+        const bots = extractBotRecords(client.bots)
+        const existingEnv = findRemoteEntry([onClient, name])
+        if (existingEnv) {
+          if (bots.length > 0 && (!existingEnv.rawBots || existingEnv.rawBots.length === 0)) {
+            existingEnv.rawBots = bots
+            existingEnv.summary.botCount = bots.length
+          }
+        } else {
+          upsertRemoteHost({
+            id: `client:${onClient || name}`,
+            label: name || onClient,
+            environmentSelector: null,
+            source: 'client',
+            online: normalizeRemoteOnlineFlag(client),
+            writable: false,
+            rawBots: bots
+          })
+        }
+      }
+    }
+  }
+
+  const localHost: HostSummary = {
+    id: LOCAL_HOST_ID,
+    label: localLabel,
+    kind: 'local',
+    environmentSelector: null,
+    source: 'local',
+    botCount: localRawBots.length,
+    online: true,
+    writable: true
+  }
+
+  const hosts: HostSummary[] = [localHost, ...remoteList.map((r) => r.summary)]
+  return {
+    localHost,
+    localRawBots,
+    remoteHosts: remoteList,
+    hosts
+  }
+}
+
+/**
+ * Convert a raw remote bot record into a strictly isolated BotInfo.
+ * Never reads local profile-state.db, local SOUL.md, local avatars, or local token logs.
+ */
+export function buildRemoteBotInfo(
+  raw: Record<string, unknown>,
+  hostId: string,
+  index: number
+): BotInfo {
+  const name = cleanStr(raw.name)
+  const id = cleanStr(raw.id) || `${hostId}:${name}`
+  const specialty = typeof raw.specialty === 'string' ? raw.specialty : ''
+  const soul = parseSoulMarkdown(null, specialty)
+  const chatsCount =
+    isRecord(raw.chats) && typeof raw.chats.count === 'number' && Number.isFinite(raw.chats.count)
+      ? raw.chats.count
+      : 0
+
+  return {
+    id,
+    name,
+    tag: '',
+    paused: Boolean(raw.paused),
+    specialty,
+    folder: null,
+    avatarDataUrl: null,
+    avatarEmoji: null,
+    soulTitle: soul.title,
+    soulSummary: soul.summary,
+    soulSource: soul.source,
+    homeChatId: null,
+    chatsCount,
+    sidebarOrder: index,
+    todayTokens: createEmptyBotTodayTokens('unavailable'),
+    current: {
+      agent: '',
+      model: '',
+      effort: ''
+    },
+    hostId,
+    hostKind: 'remote',
+    configReadable: false,
+    lastApplied: null
   }
 }
 
@@ -698,9 +1163,15 @@ function sortEngines(engines: EngineCatalogEntry[]): EngineCatalogEntry[] {
 export function buildBotSetArgs(
   botName: string,
   target: BotConfig,
-  previous?: BotConfig
+  previous?: BotConfig,
+  environmentSelector?: string | null
 ): string[] {
-  const args = ['bot', 'set', '--bot', botName, '--agent', target.agent]
+  const args = ['bot', 'set']
+  const envSel = typeof environmentSelector === 'string' ? environmentSelector.trim() : ''
+  if (envSel && envSel.toLowerCase() !== 'local') {
+    args.push('--environment', envSel)
+  }
+  args.push('--bot', botName, '--agent', target.agent)
   if (target.model) {
     args.push('--model', target.model)
   } else {
@@ -720,8 +1191,191 @@ export function buildBotSetArgs(
   return args
 }
 
+export function buildAgentModelsArgs(
+  agentId: string,
+  environmentSelector?: string | null
+): string[] {
+  const args = ['agent', 'models']
+  const envSel = typeof environmentSelector === 'string' ? environmentSelector.trim() : ''
+  if (envSel && envSel.toLowerCase() !== 'local') {
+    args.push('--environment', envSel)
+  }
+  args.push('--agent', agentId, '--json')
+  return args
+}
+
 export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBackend {
   const execOrcaJson: OrcaJsonRunner = options?.runJson ?? runOrcaJson
+
+  async function enrichLocalBots(
+    rawLocalBots: Record<string, unknown>[],
+    locale: UiLocale
+  ): Promise<{ bots: BotInfo[]; warnings: string[] }> {
+    const warnings: string[] = []
+    const dbLaunches = await readProfileBotLaunchesFromDb(resolveActiveProfileDbPath(), locale)
+    if (dbLaunches.warning) warnings.push(dbLaunches.warning)
+
+    const attributionInputs: BotAttributionInput[] = rawLocalBots.map((raw) => {
+      const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
+      const name = raw.name as string
+      const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
+      const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
+      return {
+        id,
+        name,
+        agent,
+        folderWorkspaceId: launch?.folderWorkspaceId ?? null,
+        chatSessionId: launch?.chatSessionId ?? null
+      }
+    })
+
+    const [tokensRes, botsPartial] = await Promise.all([
+      collectBotTodayTokens(attributionInputs, {
+        appDataDir: resolveOrcaAppDataDir(),
+        sqliteBin: resolveSqliteBin(),
+        locale
+      }),
+      Promise.all(
+        rawLocalBots.map(async (raw) => {
+          const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
+          const name = raw.name as string
+          const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
+          const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
+          const chats =
+            isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
+          const specialty = typeof raw.specialty === 'string' ? raw.specialty : ''
+          const folder = launch?.folder ?? null
+          const avatar = await loadBotAvatar(folder, launch?.avatar ?? null)
+          const soul = readBotSoul(folder, specialty)
+
+          return {
+            id,
+            name,
+            tag: '',
+            paused: Boolean(raw.paused),
+            specialty,
+            folder,
+            avatarDataUrl: avatar.dataUrl,
+            avatarEmoji: avatar.emoji,
+            soulTitle: soul.title,
+            soulSummary: soul.summary,
+            soulSource: soul.source,
+            homeChatId: launch?.chatSessionId ?? null,
+            chatsCount: chats,
+            sidebarOrder: launch ? launch.sidebarOrder : 999,
+            current: {
+              agent,
+              model: launch?.model ?? '',
+              effort: launch?.effort ?? ''
+            },
+            hostId: LOCAL_HOST_ID,
+            hostKind: 'local' as const,
+            configReadable: true,
+            lastApplied: null
+          }
+        })
+      )
+    ])
+
+    const bots: BotInfo[] = botsPartial.map((partial) => ({
+      ...partial,
+      todayTokens: tokensRes.byBotId.get(partial.id) ?? createEmptyBotTodayTokens('unavailable')
+    }))
+
+    return { bots: sortBots(bots), warnings }
+  }
+
+  async function fetchCatalogForEnvironment(
+    locale: UiLocale,
+    envSelector: string | null
+  ): Promise<{ engines: EngineCatalogEntry[]; usableCount: number }> {
+    const installedArgs = envSelector
+      ? ['agent', 'installed', '--environment', envSelector, '--json']
+      : ['agent', 'installed', '--json']
+    const installedRes = await execOrcaJson(installedArgs, 15000, locale)
+    const rawAgents =
+      isRecord(installedRes) && Array.isArray(installedRes.agents) ? installedRes.agents : []
+
+    const installedAgents = rawAgents
+      .filter((a): a is Record<string, unknown> => isRecord(a) && typeof a.id === 'string')
+      .map((a) => ({
+        id: (a.id as string).trim(),
+        name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : (a.id as string).trim(),
+        isDefault: Boolean(a.default)
+      }))
+
+    const settled = await Promise.allSettled(
+      installedAgents.map(async (agent) => {
+        const modelsRes = await execOrcaJson(
+          buildAgentModelsArgs(agent.id, envSelector),
+          15000,
+          locale
+        )
+        const rawModels = isRecord(modelsRes) ? modelsRes.models : []
+        const models = normalizeModelCatalog(rawModels)
+        const isUnavailable =
+          Boolean(isRecord(modelsRes) && modelsRes.unavailable) && models.length === 0
+        const entry: EngineCatalogEntry = {
+          id: agent.id,
+          name: agent.name,
+          isDefault: agent.isDefault,
+          models,
+          ...(isUnavailable ? { unavailable: true } : {})
+        }
+        return entry
+      })
+    )
+
+    // Silently degrade per-engine model catalog failures (e.g. pi or other
+    // unconfigured/unsigned-in/unsupported engines) without emitting global warnings.
+    const engines: EngineCatalogEntry[] = []
+    let usableCount = 0
+    settled.forEach((outcome, index) => {
+      const agent = installedAgents[index]
+      if (!agent) return
+      if (outcome.status === 'fulfilled') {
+        if (outcome.value.models.length > 0) usableCount += 1
+        engines.push(outcome.value)
+      } else {
+        const msg =
+          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
+        engines.push({
+          id: agent.id,
+          name: agent.name,
+          isDefault: agent.isDefault,
+          models: [],
+          unavailable: true,
+          ...(msg ? { error: msg } : {})
+        })
+      }
+    })
+
+    return { engines: sortEngines(engines), usableCount }
+  }
+
+  async function queryRemoteBotsBySelector(
+    host: HostSummary,
+    locale: UiLocale
+  ): Promise<{ bots: BotInfo[]; online: boolean; warnings: string[] }> {
+    const selector = host.environmentSelector?.trim()
+    if (!selector) {
+      return { bots: [], online: host.online, warnings: [] }
+    }
+    try {
+      const res = await execOrcaJson(
+        ['bot', 'list', '--environment', selector, '--json'],
+        10000,
+        locale
+      )
+      const rawBots = isRecord(res) ? extractBotRecords(res.bots) : []
+      // Strictly keep only bots belonging to that remote host itself (never mix its nested clients)
+      const ownRemoteBots = rawBots.filter((b) => extractInlineRemoteMarker(b) === null)
+      const bots = ownRemoteBots.map((raw, idx) => buildRemoteBotInfo(raw, host.id, idx))
+      return { bots: sortBots(bots), online: true, warnings: [] }
+    } catch {
+      return { bots: [], online: false, warnings: [] }
+    }
+  }
 
   return {
     async readOrcaUiLanguage() {
@@ -729,142 +1383,97 @@ export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBacke
     },
 
     async listBots(locale: UiLocale = 'en') {
-      const warnings: string[] = []
-      const [cliResult, dbLaunches] = await Promise.all([
+      const cliResult = await execOrcaJson(['bot', 'list', '--json'], 15000, locale)
+      const discovered = parseMultiHostDiscovery({
+        botListResult: cliResult,
+        localMachineName: options?.localMachineName
+      })
+      return enrichLocalBots(discovered.localRawBots, locale)
+    },
+
+    async listHosts(locale: UiLocale = 'en') {
+      const [botListResult, environmentListResult, hostListResult] = await Promise.all([
         execOrcaJson(['bot', 'list', '--json'], 15000, locale),
-        readProfileBotLaunchesFromDb(resolveActiveProfileDbPath(), locale)
+        execOrcaJson(['environment', 'list', '--json'], 8000, locale).catch(() => null),
+        execOrcaJson(['host', 'list', '--json'], 8000, locale).catch(() => null)
       ])
-      if (dbLaunches.warning) warnings.push(dbLaunches.warning)
 
-      const rawBots = isRecord(cliResult) && Array.isArray(cliResult.bots) ? cliResult.bots : []
-      const botEntries = rawBots.filter(
-        (raw): raw is Record<string, unknown> => isRecord(raw) && typeof raw.name === 'string'
-      )
-
-      const attributionInputs: BotAttributionInput[] = botEntries.map((raw) => {
-        const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
-        const name = raw.name as string
-        const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
-        const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
-        return {
-          id,
-          name,
-          agent,
-          folderWorkspaceId: launch?.folderWorkspaceId ?? null,
-          chatSessionId: launch?.chatSessionId ?? null
-        }
+      const discovered = parseMultiHostDiscovery({
+        botListResult,
+        environmentListResult,
+        hostListResult,
+        localMachineName: options?.localMachineName
       })
 
-      const [tokensRes, botsPartial] = await Promise.all([
-        collectBotTodayTokens(attributionInputs, {
-          appDataDir: resolveOrcaAppDataDir(),
-          sqliteBin: resolveSqliteBin(),
-          locale
-        }),
+      const [localEnriched, remoteSettled] = await Promise.all([
+        enrichLocalBots(discovered.localRawBots, locale),
         Promise.all(
-          botEntries.map(async (raw) => {
-            const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
-            const name = raw.name as string
-            const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
-            const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
-            const chats =
-              isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
-            const specialty = typeof raw.specialty === 'string' ? raw.specialty : ''
-            const folder = launch?.folder ?? null
-            const avatar = await loadBotAvatar(folder, launch?.avatar ?? null)
-            const soul = readBotSoul(folder, specialty)
-
-            return {
-              id,
-              name,
-              tag: '',
-              paused: Boolean(raw.paused),
-              specialty,
-              folder,
-              avatarDataUrl: avatar.dataUrl,
-              avatarEmoji: avatar.emoji,
-              soulTitle: soul.title,
-              soulSummary: soul.summary,
-              soulSource: soul.source,
-              homeChatId: launch?.chatSessionId ?? null,
-              chatsCount: chats,
-              sidebarOrder: launch ? launch.sidebarOrder : 999,
-              current: {
-                agent,
-                model: launch?.model ?? '',
-                effort: launch?.effort ?? ''
+          discovered.remoteHosts.map(async (remote) => {
+            if (remote.summary.environmentSelector) {
+              if (remote.rawBots && remote.rawBots.length > 0) {
+                const preBots = sortBots(
+                  remote.rawBots.map((raw, idx) => buildRemoteBotInfo(raw, remote.summary.id, idx))
+                )
+                remote.summary.botCount = preBots.length
+                return { hostId: remote.summary.id, bots: preBots }
               }
+              if (remote.summary.online) {
+                const queried = await queryRemoteBotsBySelector(remote.summary, locale)
+                remote.summary.online = queried.online
+                remote.summary.botCount = queried.bots.length
+                return { hostId: remote.summary.id, bots: queried.bots }
+              }
+              return { hostId: remote.summary.id, bots: [] as BotInfo[] }
             }
+            const clientBots = sortBots(
+              (remote.rawBots ?? []).map((raw, idx) =>
+                buildRemoteBotInfo(raw, remote.summary.id, idx)
+              )
+            )
+            remote.summary.botCount = clientBots.length
+            return { hostId: remote.summary.id, bots: clientBots }
           })
         )
       ])
 
-      const bots: BotInfo[] = botsPartial.map((partial) => ({
-        ...partial,
-        todayTokens: tokensRes.byBotId.get(partial.id) ?? createEmptyBotTodayTokens('unavailable')
-      }))
+      discovered.localHost.botCount = localEnriched.bots.length
+      const remoteBotsByHost: Record<string, BotInfo[]> = {}
+      for (const item of remoteSettled) {
+        remoteBotsByHost[item.hostId] = item.bots
+      }
 
-      return { bots: sortBots(bots), warnings }
+      return {
+        hosts: discovered.hosts,
+        localBots: localEnriched.bots,
+        remoteBotsByHost,
+        warnings: localEnriched.warnings
+      }
     },
 
-    async listCatalog(locale: UiLocale = 'en') {
-      const installedRes = await execOrcaJson(['agent', 'installed', '--json'], 15000, locale)
-      const rawAgents =
-        isRecord(installedRes) && Array.isArray(installedRes.agents) ? installedRes.agents : []
+    async listRemoteBots(host: HostSummary, locale: UiLocale = 'en') {
+      return queryRemoteBotsBySelector(host, locale)
+    },
 
-      const installedAgents = rawAgents
-        .filter((a): a is Record<string, unknown> => isRecord(a) && typeof a.id === 'string')
-        .map((a) => ({
-          id: (a.id as string).trim(),
-          name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : (a.id as string).trim(),
-          isDefault: Boolean(a.default)
-        }))
+    async listCatalog(locale: UiLocale = 'en', environmentSelector?: string | null) {
+      const envSel = typeof environmentSelector === 'string' && environmentSelector.trim()
+        ? environmentSelector.trim()
+        : null
 
-      const settled = await Promise.allSettled(
-        installedAgents.map(async (agent) => {
-          const modelsRes = await execOrcaJson(
-            ['agent', 'models', '--agent', agent.id, '--json'],
-            15000,
-            locale
-          )
-          const rawModels = isRecord(modelsRes) ? modelsRes.models : []
-          const models = normalizeModelCatalog(rawModels)
-          const isUnavailable =
-            Boolean(isRecord(modelsRes) && modelsRes.unavailable) && models.length === 0
-          const entry: EngineCatalogEntry = {
-            id: agent.id,
-            name: agent.name,
-            isDefault: agent.isDefault,
-            models,
-            ...(isUnavailable ? { unavailable: true } : {})
+      if (envSel && envSel.toLowerCase() !== 'local') {
+        try {
+          const remote = await fetchCatalogForEnvironment(locale, envSel)
+          if (remote.engines.length > 0 && remote.usableCount > 0) {
+            return { engines: remote.engines, warnings: [], catalogFallback: false }
           }
-          return entry
-        })
-      )
-
-      // Silently degrade per-engine model catalog failures (e.g. pi or other
-      // unconfigured/unsigned-in/unsupported engines) without emitting global warnings.
-      const engines: EngineCatalogEntry[] = []
-      settled.forEach((outcome, index) => {
-        const agent = installedAgents[index]
-        if (!agent) return
-        if (outcome.status === 'fulfilled') {
-          engines.push(outcome.value)
-        } else {
-          const msg =
-            outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
-          engines.push({
-            id: agent.id,
-            name: agent.name,
-            isDefault: agent.isDefault,
-            models: [],
-            unavailable: true,
-            ...(msg ? { error: msg } : {})
-          })
+        } catch {
+          // Silently fall back to local model catalog when remote catalog probe fails.
         }
-      })
+        const localFallback = await fetchCatalogForEnvironment(locale, null)
+        return { engines: localFallback.engines, warnings: [], catalogFallback: true }
+      }
 
-      return { engines: sortEngines(engines), warnings: [] }
+      const local = await fetchCatalogForEnvironment(locale, null)
+      return { engines: local.engines, warnings: [], catalogFallback: false }
     },
 
     async listUsage(locale: UiLocale = 'en') {
@@ -880,8 +1489,8 @@ export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBacke
       }
     },
 
-    async setBotConfig(botName, target, previous) {
-      const args = buildBotSetArgs(botName, target, previous)
+    async setBotConfig(botName, target, previous, environmentSelector) {
+      const args = buildBotSetArgs(botName, target, previous, environmentSelector)
       await execOrcaJson(args, 20000)
     },
 

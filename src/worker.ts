@@ -1,3 +1,4 @@
+import { hostname } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { JsonValue } from 'orca/host'
 import {
@@ -6,11 +7,13 @@ import {
   type ResolvedLocale,
   type UiLocale
 } from './i18n.ts'
-import { createOrcaBackend, type OrcaBackend } from './orca-backend.ts'
+import { createOrcaBackend, LOCAL_HOST_ID, type OrcaBackend } from './orca-backend.ts'
 import {
   PRESETS_STORAGE_KEY,
+  REMOTE_APPLIED_STORAGE_KEY,
   cloneBotConfig,
   clonePreset,
+  filterPresetsForHost,
   normalizeStoredPresets,
   sameBotConfig,
   summarizeStatusBar
@@ -20,7 +23,9 @@ import type {
   BotInfo,
   EngineCatalogEntry,
   EngineUsage,
+  HostSummary,
   Preset,
+  RemoteAppliedRecord,
   SwitchItemResult,
   SwitchSummary,
   SwitcherState
@@ -30,10 +35,56 @@ const STATUS_BAR_ITEM_ID = 'model-deck-status'
 const PANEL_ID = 'deck'
 const LOCALE_STORAGE_KEY = 'model-deck.locale.v1'
 
+type RemoteAppliedStore = Record<string, Record<string, RemoteAppliedRecord>>
+
 function makeCodedError(code: string, message: string): Error & { code: string } {
   const err = new Error(message) as Error & { code: string }
   err.code = code
   return err
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function normalizeRemoteAppliedStore(raw: unknown): RemoteAppliedStore {
+  const store: RemoteAppliedStore = {}
+  if (!isRecord(raw)) return store
+  for (const [hostId, botsMap] of Object.entries(raw)) {
+    const cleanHostId = hostId.trim()
+    if (!cleanHostId || cleanHostId === LOCAL_HOST_ID || !isRecord(botsMap)) continue
+    const normalizedBots: Record<string, RemoteAppliedRecord> = {}
+    for (const [botName, entry] of Object.entries(botsMap)) {
+      if (!botName.trim() || !isRecord(entry)) continue
+      const agent = typeof entry.agent === 'string' ? entry.agent.trim() : ''
+      if (!agent) continue
+      const model = typeof entry.model === 'string' ? entry.model.trim() : ''
+      const effort = typeof entry.effort === 'string' ? entry.effort.trim() : ''
+      const appliedAt =
+        typeof entry.appliedAt === 'number' && Number.isFinite(entry.appliedAt)
+          ? entry.appliedAt
+          : Date.now()
+      normalizedBots[botName] = { agent, model, effort, appliedAt }
+    }
+    if (Object.keys(normalizedBots).length > 0) {
+      store[cleanHostId] = normalizedBots
+    }
+  }
+  return store
+}
+
+function createFallbackLocalHost(botCount: number): HostSummary {
+  const label = hostname().replace(/\.local$/i, '').trim() || 'Local'
+  return {
+    id: LOCAL_HOST_ID,
+    label,
+    kind: 'local',
+    environmentSelector: null,
+    source: 'local',
+    botCount,
+    online: true,
+    writable: true
+  }
 }
 
 /**
@@ -74,7 +125,10 @@ function extractPresetQuery(args: unknown): string {
 }
 
 export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): void {
-  let cachedEngines: EngineCatalogEntry[] | null = null
+  const cachedCatalogByHost = new Map<
+    string,
+    { engines: EngineCatalogEntry[]; catalogFallback: boolean }
+  >()
   let cachedUsage: Record<string, EngineUsage> | null = null
   let cachedFrameLocale: string | null = null
 
@@ -132,45 +186,123 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     return { resolved, orcaUiLanguage }
   }
 
-  async function loadPresets(): Promise<Preset[]> {
+  async function loadAllPresets(): Promise<Preset[]> {
     const raw = await orca.storage.get(PRESETS_STORAGE_KEY)
     return normalizeStoredPresets(raw)
   }
 
-  async function savePresets(presets: Preset[]): Promise<Preset[]> {
+  async function saveAllPresets(presets: Preset[]): Promise<Preset[]> {
     const normalized = normalizeStoredPresets(presets)
     await orca.storage.set(PRESETS_STORAGE_KEY, normalized as unknown as JsonValue)
     return normalized
   }
 
-  async function refreshCatalogAndUsage(locale: UiLocale): Promise<{
+  async function loadRemoteApplied(): Promise<RemoteAppliedStore> {
+    try {
+      const raw = await orca.storage.get(REMOTE_APPLIED_STORAGE_KEY)
+      return normalizeRemoteAppliedStore(raw)
+    } catch {
+      return {}
+    }
+  }
+
+  async function saveRemoteApplied(store: RemoteAppliedStore): Promise<void> {
+    try {
+      await orca.storage.set(REMOTE_APPLIED_STORAGE_KEY, store as unknown as JsonValue)
+    } catch {
+      // Ignore storage errors if storage capability is unavailable.
+    }
+  }
+
+  async function fetchHostsAndBots(locale: UiLocale): Promise<{
+    hosts: HostSummary[]
+    localBots: BotInfo[]
+    remoteBotsByHost: Record<string, BotInfo[]>
+    warnings: string[]
+  }> {
+    if (typeof backend.listHosts === 'function') {
+      return backend.listHosts(locale)
+    }
+    const { bots, warnings } = await backend.listBots(locale)
+    const normalizedLocal = bots.map((b) => ({
+      ...b,
+      hostId: b.hostId ?? LOCAL_HOST_ID,
+      hostKind: b.hostKind ?? ('local' as const),
+      configReadable: b.configReadable ?? true,
+      lastApplied: null
+    }))
+    return {
+      hosts: [createFallbackLocalHost(normalizedLocal.length)],
+      localBots: normalizedLocal,
+      remoteBotsByHost: {},
+      warnings
+    }
+  }
+
+  async function resolveCatalogForHost(
+    host: HostSummary,
+    locale: UiLocale,
+    forceRefresh: boolean
+  ): Promise<{ engines: EngineCatalogEntry[]; catalogFallback: boolean }> {
+    const cacheKey = host.kind === 'remote' && host.environmentSelector ? host.id : LOCAL_HOST_ID
+    const existing = cachedCatalogByHost.get(cacheKey)
+    if (!forceRefresh && existing) {
+      return existing
+    }
+    const envSelector = host.kind === 'remote' ? host.environmentSelector : null
+    const res = await backend.listCatalog(locale, envSelector)
+    logDegradedEngines(res.engines)
+    const entry = {
+      engines: res.engines,
+      catalogFallback: Boolean(res.catalogFallback)
+    }
+    cachedCatalogByHost.set(cacheKey, entry)
+    return entry
+  }
+
+  async function refreshCatalogAndUsage(
+    locale: UiLocale,
+    hostId?: string | null
+  ): Promise<{
     engines: EngineCatalogEntry[]
+    catalogFallback: boolean
     usage: Record<string, EngineUsage>
     warnings: string[]
     refreshedAt: number
   }> {
+    const requestedHostId = typeof hostId === 'string' && hostId.trim() ? hostId.trim() : LOCAL_HOST_ID
+    let targetHost: HostSummary = createFallbackLocalHost(0)
+    if (requestedHostId !== LOCAL_HOST_ID) {
+      const discovered = await fetchHostsAndBots(locale)
+      const matched = discovered.hosts.find((h) => h.id === requestedHostId)
+      if (matched) targetHost = matched
+    }
+
     const [catalogRes, usageRes] = await Promise.all([
-      backend.listCatalog(locale),
-      backend.listUsage(locale)
+      resolveCatalogForHost(targetHost, locale, true),
+      targetHost.kind === 'local'
+        ? backend.listUsage(locale)
+        : Promise.resolve({ usage: {} as Record<string, EngineUsage>, warnings: [] as string[] })
     ])
-    cachedEngines = catalogRes.engines
-    cachedUsage = usageRes.usage
-    logDegradedEngines(catalogRes.engines)
+    if (targetHost.kind === 'local') {
+      cachedUsage = usageRes.usage
+    }
     return {
       engines: catalogRes.engines,
-      usage: usageRes.usage,
+      catalogFallback: catalogRes.catalogFallback,
+      usage: targetHost.kind === 'local' ? usageRes.usage : {},
       warnings: [],
       refreshedAt: Date.now()
     }
   }
 
   async function updateStatusBar(
-    bots: readonly BotInfo[],
-    presets: readonly Preset[],
+    localBots: readonly BotInfo[],
+    localPresets: readonly Preset[],
     locale: UiLocale
   ): Promise<void> {
     if (!orca.host.has('statusBar.update')) return
-    const status = summarizeStatusBar(bots, presets, locale)
+    const status = summarizeStatusBar(localBots, localPresets, locale)
     try {
       await orca.host.call('statusBar.update', {
         id: STATUS_BAR_ITEM_ID,
@@ -185,51 +317,109 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
   }
 
   async function buildState(options?: {
+    hostId?: string | null
     refreshCatalog?: boolean
     locale?: string | null
   }): Promise<SwitcherState> {
     const { resolved, orcaUiLanguage } = await resolveCurrentLocale(options?.locale)
     const locale = resolved.locale
-    const needCatalog = Boolean(options?.refreshCatalog) || cachedEngines === null
-    const [botsRes, presets, catalogBundle, usageRes] = await Promise.all([
-      backend.listBots(locale),
-      loadPresets(),
-      needCatalog ? backend.listCatalog(locale) : Promise.resolve(null),
-      backend.listUsage(locale)
+    const requestedHostId =
+      typeof options?.hostId === 'string' && options.hostId.trim()
+        ? options.hostId.trim()
+        : LOCAL_HOST_ID
+
+    const [hostsBundle, allPresets, remoteApplied] = await Promise.all([
+      fetchHostsAndBots(locale),
+      loadAllPresets(),
+      loadRemoteApplied()
     ])
 
-    if (catalogBundle) {
-      cachedEngines = catalogBundle.engines
-      logDegradedEngines(catalogBundle.engines)
+    const activeHost =
+      hostsBundle.hosts.find((h) => h.id === requestedHostId) ??
+      hostsBundle.hosts.find((h) => h.kind === 'local') ??
+      createFallbackLocalHost(hostsBundle.localBots.length)
+
+    const isLocal = activeHost.kind === 'local'
+    const [catalogBundle, usageRes] = await Promise.all([
+      resolveCatalogForHost(activeHost, locale, Boolean(options?.refreshCatalog)),
+      isLocal
+        ? backend.listUsage(locale)
+        : Promise.resolve({ usage: {} as Record<string, EngineUsage>, warnings: [] as string[] })
+    ])
+
+    if (isLocal) {
+      cachedUsage = usageRes.usage
     }
-    cachedUsage = usageRes.usage
+
+    let bots: BotInfo[]
+    if (isLocal) {
+      bots = hostsBundle.localBots
+    } else {
+      const hostAppliedMap = remoteApplied[activeHost.id] ?? {}
+      const rawRemote = hostsBundle.remoteBotsByHost[activeHost.id] ?? []
+      bots = rawRemote.map((bot) => ({
+        ...bot,
+        hostId: activeHost.id,
+        hostKind: 'remote',
+        configReadable: false,
+        current: { agent: '', model: '', effort: '' },
+        lastApplied: hostAppliedMap[bot.name] ? { ...hostAppliedMap[bot.name]! } : null
+      }))
+    }
+
+    const hostPresets = filterPresetsForHost(allPresets, activeHost.id)
+    const localPresets = filterPresetsForHost(allPresets, LOCAL_HOST_ID)
 
     const state: SwitcherState = {
-      bots: botsRes.bots,
-      engines: cachedEngines ?? [],
-      usage: cachedUsage ?? {},
-      presets,
-      warnings: [...botsRes.warnings],
+      hosts: hostsBundle.hosts,
+      activeHostId: activeHost.id,
+      activeHost,
+      bots,
+      engines: catalogBundle.engines,
+      catalogFallback: catalogBundle.catalogFallback,
+      usage: isLocal ? (cachedUsage ?? {}) : {},
+      presets: hostPresets,
+      warnings: isLocal ? [...hostsBundle.warnings] : [],
       locale,
       localeSource: resolved.source,
       orcaUiLanguage,
       refreshedAt: Date.now()
     }
 
-    await updateStatusBar(state.bots, state.presets, locale)
+    await updateStatusBar(hostsBundle.localBots, localPresets, locale)
     return state
   }
 
   async function applyChanges(
     changes: Record<string, BotConfig>,
     presetName?: string,
-    frameLocale?: string | null
+    frameLocale?: string | null,
+    hostId?: string | null
   ): Promise<{ summary: SwitchSummary; state: SwitcherState }> {
     const { resolved } = await resolveCurrentLocale(frameLocale)
     const locale = resolved.locale
     const s = getWorkerStrings(locale)
-    const { bots: currentBots } = await backend.listBots(locale)
+    const requestedHostId =
+      typeof hostId === 'string' && hostId.trim() ? hostId.trim() : LOCAL_HOST_ID
+
+    const hostsBundle = await fetchHostsAndBots(locale)
+    const targetHost = hostsBundle.hosts.find((h) => h.id === requestedHostId)
+    if (!targetHost) {
+      throw makeCodedError('invalid_params', s.errHostNotFound(requestedHostId))
+    }
+
+    if (targetHost.kind === 'remote' && (!targetHost.writable || !targetHost.environmentSelector)) {
+      throw makeCodedError('invalid_params', s.errRemoteHostReadOnly(targetHost.label))
+    }
+
+    const currentBots =
+      targetHost.kind === 'local'
+        ? hostsBundle.localBots
+        : (hostsBundle.remoteBotsByHost[targetHost.id] ?? [])
     const currentByName = new Map(currentBots.map((bot) => [bot.name, bot]))
+
+    const remoteApplied = targetHost.kind === 'remote' ? await loadRemoteApplied() : {}
+    let remoteAppliedDirty = false
 
     const results: SwitchItemResult[] = []
     let succeeded = 0
@@ -264,7 +454,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
         continue
       }
 
-      if (sameBotConfig(existing.current, target)) {
+      if (targetHost.kind === 'local' && sameBotConfig(existing.current, target)) {
         skipped += 1
         results.push({
           botName,
@@ -277,7 +467,19 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       }
 
       try {
-        await backend.setBotConfig(botName, target, existing.current)
+        if (targetHost.kind === 'remote') {
+          await backend.setBotConfig(botName, target, undefined, targetHost.environmentSelector)
+          if (!remoteApplied[targetHost.id]) remoteApplied[targetHost.id] = {}
+          remoteApplied[targetHost.id]![botName] = {
+            agent: target.agent,
+            model: target.model,
+            effort: target.effort,
+            appliedAt: Date.now()
+          }
+          remoteAppliedDirty = true
+        } else {
+          await backend.setBotConfig(botName, target, existing.current)
+        }
         succeeded += 1
         results.push({
           botName,
@@ -288,7 +490,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       } catch (error) {
         failed += 1
         const msg = error instanceof Error ? error.message : String(error)
-        orca.log(`orca bot set failed for ${botName}: ${msg}`)
+        orca.log(`orca bot set failed for ${botName} (host=${targetHost.id}): ${msg}`)
         results.push({
           botName,
           ok: false,
@@ -299,16 +501,23 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       }
     }
 
+    if (remoteAppliedDirty) {
+      await saveRemoteApplied(remoteApplied)
+    }
+
     const summary: SwitchSummary = {
       total: Object.keys(changes).length,
       succeeded,
       failed,
       skipped,
       results,
+      hostId: targetHost.id,
       ...(typeof presetName === 'string' && presetName.trim() ? { presetName: presetName.trim() } : {})
     }
 
-    const state = toStrictJson(await buildState({ refreshCatalog: false, locale: frameLocale }))
+    const state = toStrictJson(
+      await buildState({ hostId: targetHost.id, refreshCatalog: false, locale: frameLocale })
+    )
     orca.panels.post('switcher.stateChanged', state)
     return toStrictJson({ summary, state })
   }
@@ -317,7 +526,8 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     const { resolved } = await resolveCurrentLocale()
     const locale = resolved.locale
     const s = getWorkerStrings(locale)
-    const [presets, { bots }] = await Promise.all([loadPresets(), backend.listBots(locale)])
+    const [allPresets, { bots }] = await Promise.all([loadAllPresets(), backend.listBots(locale)])
+    const presets = filterPresetsForHost(allPresets, LOCAL_HOST_ID)
 
     if (!query) {
       try {
@@ -358,10 +568,10 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
         skippedNewBots.length > 0
           ? s.msgPresetAlreadyActiveWithSkipped(preset.name, skippedNewBots)
           : s.msgPresetAlreadyActive(bots.length, preset.name)
-      const state = toStrictJson(await buildState({ refreshCatalog: false }))
+      const state = toStrictJson(await buildState({ hostId: LOCAL_HOST_ID, refreshCatalog: false }))
       orca.panels.post('switcher.stateChanged', state)
     } else {
-      const { summary } = await applyChanges(changes, preset.name)
+      const { summary } = await applyChanges(changes, preset.name, undefined, LOCAL_HOST_ID)
       const failedDetails = summary.results
         .filter((r) => !r.ok && !r.skipped)
         .map((r) => `${r.botName}: ${r.error ?? s.msgFailedItemFallback}`)
@@ -392,6 +602,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
   orca.panels.handle('switcher.getState', async (input) => {
     return toStrictJson(
       await buildState({
+        hostId: input?.hostId,
         refreshCatalog: Boolean(input?.refreshCatalog),
         locale: input?.locale
       })
@@ -400,7 +611,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
 
   orca.panels.handle('switcher.refreshCatalog', async (input) => {
     const { resolved } = await resolveCurrentLocale(input?.locale)
-    return toStrictJson(await refreshCatalogAndUsage(resolved.locale))
+    return toStrictJson(await refreshCatalogAndUsage(resolved.locale, input?.hostId))
   })
 
   orca.panels.handle('switcher.applyChanges', async (input) => {
@@ -409,12 +620,18 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     if (!input || typeof input.changes !== 'object' || input.changes === null) {
       throw makeCodedError('invalid_params', s.errInvalidChanges)
     }
-    return toStrictJson(await applyChanges(input.changes, input.presetName, input.locale))
+    return toStrictJson(
+      await applyChanges(input.changes, input.presetName, input.locale, input.hostId)
+    )
   })
 
   orca.panels.handle('switcher.savePreset', async (input) => {
     const { resolved } = await resolveCurrentLocale(input?.locale)
     const s = getWorkerStrings(resolved.locale)
+    const targetHostId =
+      typeof input?.hostId === 'string' && input.hostId.trim()
+        ? input.hostId.trim()
+        : LOCAL_HOST_ID
     const name = typeof input?.name === 'string' ? input.name.trim() : ''
     if (!name) {
       throw makeCodedError('invalid_params', s.errPresetNameEmpty)
@@ -423,8 +640,9 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       throw makeCodedError('invalid_params', s.errPresetNameTooLong)
     }
 
-    const presets = await loadPresets()
-    const existing = presets.find((p) => p.name.toLowerCase() === name.toLowerCase())
+    const allPresets = await loadAllPresets()
+    const hostPresets = filterPresetsForHost(allPresets, targetHostId)
+    const existing = hostPresets.find((p) => p.name.toLowerCase() === name.toLowerCase())
     if (existing && !input.overwrite) {
       throw makeCodedError('conflict', s.errPresetExists(existing.name))
     }
@@ -439,47 +657,59 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     }
 
     let saved: Preset
-    let nextPresets: Preset[]
+    let nextAllPresets: Preset[]
     if (existing) {
       saved = {
         id: existing.id,
         name,
         builtin: false,
+        ...(targetHostId !== LOCAL_HOST_ID ? { hostId: targetHostId } : {}),
         entries
       }
-      nextPresets = presets.map((p) => (p.id === existing.id ? saved : p))
+      nextAllPresets = allPresets.map((p) => (p.id === existing.id ? saved : p))
     } else {
       saved = {
         id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name,
         builtin: false,
+        ...(targetHostId !== LOCAL_HOST_ID ? { hostId: targetHostId } : {}),
         entries
       }
-      nextPresets = [...presets, saved]
+      nextAllPresets = [...allPresets, saved]
     }
 
-    const stored = await savePresets(nextPresets)
-    const state = toStrictJson(await buildState({ refreshCatalog: false, locale: input?.locale }))
+    const storedAll = await saveAllPresets(nextAllPresets)
+    const storedForHost = filterPresetsForHost(storedAll, targetHostId)
+    const state = toStrictJson(
+      await buildState({ hostId: targetHostId, refreshCatalog: false, locale: input?.locale })
+    )
     orca.panels.post('switcher.stateChanged', state)
-    return toStrictJson({ preset: clonePreset(saved), presets: stored })
+    return toStrictJson({ preset: clonePreset(saved), presets: storedForHost })
   })
 
   orca.panels.handle('switcher.deletePreset', async (input) => {
     const { resolved } = await resolveCurrentLocale(input?.locale)
     const s = getWorkerStrings(resolved.locale)
+    const targetHostId =
+      typeof input?.hostId === 'string' && input.hostId.trim()
+        ? input.hostId.trim()
+        : LOCAL_HOST_ID
     const id = typeof input?.id === 'string' ? input.id.trim() : ''
     if (!id) {
       throw makeCodedError('invalid_params', s.errPresetIdMissing)
     }
-    const presets = await loadPresets()
-    const target = presets.find((p) => p.id === id)
+    const allPresets = await loadAllPresets()
+    const target = allPresets.find((p) => p.id === id)
     if (!target) {
-      return toStrictJson({ presets })
+      return toStrictJson({ presets: filterPresetsForHost(allPresets, targetHostId) })
     }
-    const next = await savePresets(presets.filter((p) => p.id !== id))
-    const state = toStrictJson(await buildState({ refreshCatalog: false, locale: input?.locale }))
+    const nextAll = await saveAllPresets(allPresets.filter((p) => p.id !== id))
+    const nextForHost = filterPresetsForHost(nextAll, targetHostId)
+    const state = toStrictJson(
+      await buildState({ hostId: targetHostId, refreshCatalog: false, locale: input?.locale })
+    )
     orca.panels.post('switcher.stateChanged', state)
-    return toStrictJson({ presets: next })
+    return toStrictJson({ presets: nextForHost })
   })
 
   orca.panels.handle('switcher.openBotHome', async (input) => {
@@ -515,7 +745,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
   })
 
   orca.commands.register('refreshStatus', async () => {
-    const state = toStrictJson(await buildState({ refreshCatalog: true }))
+    const state = toStrictJson(await buildState({ hostId: LOCAL_HOST_ID, refreshCatalog: true }))
     orca.panels.post('switcher.stateChanged', state)
     const s = getWorkerStrings(state.locale)
     return s.cmdRefreshed(state.bots.length, state.engines.length)
@@ -530,11 +760,11 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
   void (async () => {
     try {
       const { resolved } = await resolveCurrentLocale()
-      const [{ bots }, presets] = await Promise.all([
+      const [{ bots }, allPresets] = await Promise.all([
         backend.listBots(resolved.locale),
-        loadPresets()
+        loadAllPresets()
       ])
-      await updateStatusBar(bots, presets, resolved.locale)
+      await updateStatusBar(bots, filterPresetsForHost(allPresets, LOCAL_HOST_ID), resolved.locale)
     } catch (error) {
       orca.log(
         `Initial status bar sync skipped: ${error instanceof Error ? error.message : String(error)}`

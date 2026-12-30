@@ -23,11 +23,15 @@ import {
   stripModelBrandPrefix
 } from './model-display.ts'
 import {
+  buildAgentModelsArgs,
   buildBotSetArgs,
+  buildRemoteBotInfo,
   createOrcaBackend,
   loadBotAvatar,
+  LOCAL_HOST_ID,
   normalizeModelCatalog,
   parseAccountListUsage,
+  parseMultiHostDiscovery,
   parseSoulMarkdown,
   readBotSoul,
   readOrcaUiLanguageFromDb,
@@ -38,11 +42,13 @@ import {
 } from './orca-backend.ts'
 import {
   PRESETS_STORAGE_KEY,
+  REMOTE_APPLIED_STORAGE_KEY,
+  filterPresetsForHost,
   normalizeStoredPresets,
   sortBots,
   summarizeStatusBar
 } from './presets.ts'
-import type { BotConfig, BotInfo, EngineCatalogEntry, EngineUsage } from './protocol.ts'
+import type { BotConfig, BotInfo, EngineCatalogEntry, EngineUsage, HostSummary } from './protocol.ts'
 import { activateWithBackend, toStrictJson } from './worker.ts'
 
 function assertStrictJsonValue(value: unknown, path = 'root'): void {
@@ -1243,9 +1249,20 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
   }
 })
 
-test('panel HTML implements ModelDeck branding, bilingual i18n following Orca locale, persistent Today token column, and 380ms/150ms buffered quick card', () => {
+test('panel HTML implements ModelDeck v0.2.0 console header, multi-host switcher, glossy energy pod, bilingual i18n, persistent Today token column, and 380ms/150ms buffered quick card', () => {
   const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
-  assert.match(html, /<h1 class="title">ModelDeck<\/h1>/)
+  assert.match(html, /<h1 class="brand-name">ModelDeck<\/h1>/)
+  assert.match(html, /class="deck-header"/)
+  assert.match(html, /id="hostSwitcher"/)
+  assert.match(html, /id="presetPod"/)
+  assert.match(html, /id="energyPod"/)
+  assert.match(html, /class="energy-track"/)
+  assert.match(html, /class="energy-fill/)
+  assert.match(html, /id="remoteBanner"/)
+  assert.match(html, /id="langToggleBtn"/)
+  assert.match(html, /class="deck-key/)
+  assert.match(html, /class="remote-wo-badge"/)
+  assert.match(html, /class="remote-pushed-tag"/)
   assert.match(html, /window\.orca\.locale/)
   assert.match(html, /const I18N = \{/)
   assert.match(html, /thTodayTokens: 'Today'/)
@@ -1256,6 +1273,7 @@ test('panel HTML implements ModelDeck branding, bilingual i18n following Orca lo
   assert.match(html, /class="bot-status-dot/)
   assert.match(html, /tokenCell\.className = 'token-cell'/)
   assert.match(html, /class="token-val/)
+  assert.match(html, /class="token-mini-track"/)
   assert.match(html, /function stripModelBrandPrefix\(/)
   assert.match(html, /function formatCompactTokens\(/)
   assert.match(html, new RegExp(`BOT_CARD_OPEN_DELAY_MS\\s*=\\s*${HOVER_CARD_OPEN_DELAY_MS}`))
@@ -1442,4 +1460,403 @@ test('worker buildState ignores non-fatal catalog/usage warnings even if a custo
   assert.deepEqual(state.warnings, [])
   assert.equal(host.callsOf('notifications.show').length, 0)
   await worker.deactivate()
+})
+
+test('parseMultiHostDiscovery separates local bots from paired environments, clients, and unreachable servers strictly', () => {
+  const discovered = parseMultiHostDiscovery({
+    localMachineName: 'Workstation-A.local',
+    botListResult: {
+      bots: [
+        { id: 'local-1', name: 'lead-bot', agent: 'antigravity', paused: false },
+        { id: 'local-2', name: 'dev-bot', agent: 'codex', paused: false },
+        // Guard: if a CLI payload ever includes an inline remote marker, it must never enter localRawBots
+        { id: 'inline-r1', name: 'edge-bot', on: 'linux-server', agent: 'codex' }
+      ],
+      unreachable: ['offline-node'],
+      clients: [
+        {
+          name: 'Laptop-B',
+          onClient: 'client-uuid-1',
+          bots: [
+            { id: 'c-bot-1', name: 'design-bot' },
+            { id: 'c-bot-2', name: 'qa-bot' }
+          ]
+        }
+      ]
+    },
+    environmentListResult: {
+      environments: [
+        { id: 'mac-mini-id', name: 'Mac mini', online: true },
+        { id: 'linux-server', name: 'Linux Server', online: true }
+      ]
+    },
+    hostListResult: {
+      hosts: [
+        { kind: 'local', id: 'local', name: 'this machine', machineName: 'Workstation-A', selector: '--host local' },
+        { kind: 'ssh', id: 'ssh-box', name: 'SSH Box', selector: '--host ssh:ssh-box' }
+      ]
+    }
+  })
+
+  // Local bots must strictly contain ONLY the 2 local bots
+  assert.equal(discovered.localHost.id, LOCAL_HOST_ID)
+  assert.equal(discovered.localHost.kind, 'local')
+  assert.equal(discovered.localHost.label, 'Workstation-A')
+  assert.equal(discovered.localHost.environmentSelector, null)
+  assert.equal(discovered.localHost.writable, true)
+  assert.deepEqual(
+    discovered.localRawBots.map((b) => b.name),
+    ['lead-bot', 'dev-bot']
+  )
+
+  // SSH-only host must not be added as an Orca bot server
+  assert.equal(discovered.hosts.some((h) => h.label === 'SSH Box'), false)
+
+  const macMini = discovered.hosts.find((h) => h.label === 'Mac mini')
+  assert.ok(macMini)
+  assert.equal(macMini!.kind, 'remote')
+  assert.equal(macMini!.environmentSelector, 'mac-mini-id')
+  assert.equal(macMini!.writable, true)
+  assert.equal(macMini!.online, true)
+
+  const linuxSrv = discovered.hosts.find((h) => h.label === 'Linux Server')
+  assert.ok(linuxSrv)
+  assert.equal(linuxSrv!.environmentSelector, 'linux-server')
+  assert.equal(linuxSrv!.botCount, 1)
+
+  const offlineNode = discovered.hosts.find((h) => h.label === 'offline-node')
+  assert.ok(offlineNode)
+  assert.equal(offlineNode!.online, false)
+
+  const clientHost = discovered.hosts.find((h) => h.label === 'Laptop-B')
+  assert.ok(clientHost)
+  assert.equal(clientHost!.kind, 'remote')
+  assert.equal(clientHost!.source, 'client')
+  assert.equal(clientHost!.environmentSelector, null)
+  assert.equal(clientHost!.writable, false)
+  assert.equal(clientHost!.botCount, 2)
+})
+
+test('buildRemoteBotInfo and remote buildState strictly isolate remote bots from local profile-state.db and tokens', () => {
+  const remoteBot = buildRemoteBotInfo(
+    { id: 'r-1', name: 'lead-bot', agent: 'antigravity', paused: false, specialty: 'Remote coordinator.' },
+    'env:mac-mini',
+    0
+  )
+  assert.equal(remoteBot.hostId, 'env:mac-mini')
+  assert.equal(remoteBot.hostKind, 'remote')
+  assert.equal(remoteBot.configReadable, false)
+  // Must never fabricate a default/local model or local token count
+  assert.deepEqual(remoteBot.current, { agent: '', model: '', effort: '' })
+  assert.equal(remoteBot.todayTokens.status, 'unavailable')
+  assert.equal(remoteBot.folder, null)
+  assert.equal(remoteBot.homeChatId, null)
+  assert.equal(remoteBot.avatarDataUrl, null)
+  assert.equal(remoteBot.lastApplied, null)
+})
+
+test('buildBotSetArgs and buildAgentModelsArgs attach --environment only for remote hosts', () => {
+  assert.deepEqual(
+    buildBotSetArgs(
+      'ops-bot',
+      { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+      undefined,
+      'mac-mini'
+    ),
+    [
+      'bot',
+      'set',
+      '--environment',
+      'mac-mini',
+      '--bot',
+      'ops-bot',
+      '--agent',
+      'codex',
+      '--model',
+      'gpt-6.3-astra',
+      '--effort',
+      'high',
+      '--json'
+    ]
+  )
+
+  // Local selector must never add --environment
+  assert.deepEqual(
+    buildBotSetArgs(
+      'ops-bot',
+      { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+      undefined,
+      'local'
+    ),
+    [
+      'bot',
+      'set',
+      '--bot',
+      'ops-bot',
+      '--agent',
+      'codex',
+      '--model',
+      'gpt-6.3-astra',
+      '--effort',
+      'high',
+      '--json'
+    ]
+  )
+
+  assert.deepEqual(buildAgentModelsArgs('antigravity', 'mac-mini'), [
+    'agent',
+    'models',
+    '--environment',
+    'mac-mini',
+    '--agent',
+    'antigravity',
+    '--json'
+  ])
+  assert.deepEqual(buildAgentModelsArgs('antigravity', null), [
+    'agent',
+    'models',
+    '--agent',
+    'antigravity',
+    '--json'
+  ])
+})
+
+test('remote listCatalog queries --environment first and silently falls back to local catalog on failure', async () => {
+  const calls: string[][] = []
+  const backend = createOrcaBackend({
+    async runJson(args) {
+      calls.push([...args])
+      const envIdx = args.indexOf('--environment')
+      const envSel = envIdx >= 0 ? args[envIdx + 1] : null
+
+      if (envSel === 'remote-ok') {
+        if (args[0] === 'agent' && args[1] === 'installed') {
+          return { agents: [{ id: 'codex', name: 'Codex', default: true }] }
+        }
+        if (args[0] === 'agent' && args[1] === 'models') {
+          return {
+            agent: 'codex',
+            models: [{ id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', isDefault: true, efforts: ['medium', 'high'] }]
+          }
+        }
+      }
+
+      if (envSel === 'remote-down') {
+        throw new Error('remote server unreachable')
+      }
+
+      // Local fallback catalog
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { agents: [{ id: 'antigravity', name: 'Antigravity', default: true }] }
+      }
+      if (args[0] === 'agent' && args[1] === 'models') {
+        return {
+          agent: 'antigravity',
+          models: [{ id: 'gemini-4-neon', label: 'Gemini Neon', isDefault: true, efforts: ['medium', 'high'] }]
+        }
+      }
+      throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+    }
+  })
+
+  const okRemote = await backend.listCatalog('en', 'remote-ok')
+  assert.equal(okRemote.catalogFallback, false)
+  assert.deepEqual(okRemote.warnings, [])
+  assert.equal(okRemote.engines.length, 1)
+  assert.equal(okRemote.engines[0]!.id, 'codex')
+  assert.ok(calls.some((c) => c.includes('--environment') && c.includes('remote-ok') && c.includes('models')))
+
+  const fallbackRemote = await backend.listCatalog('en', 'remote-down')
+  assert.equal(fallbackRemote.catalogFallback, true)
+  assert.deepEqual(fallbackRemote.warnings, [])
+  assert.equal(fallbackRemote.engines.length, 1)
+  assert.equal(fallbackRemote.engines[0]!.id, 'antigravity')
+})
+
+test('worker supports remote host push, remembers Applied config in storage:own, isolates per-host presets, and blocks writes on read-only clients', async () => {
+  const localHost: HostSummary = {
+    id: LOCAL_HOST_ID,
+    label: 'Local-Mac',
+    kind: 'local',
+    environmentSelector: null,
+    source: 'local',
+    botCount: 2,
+    online: true,
+    writable: true
+  }
+  const remoteWritableHost: HostSummary = {
+    id: 'env:mac-mini',
+    label: 'Mac mini',
+    kind: 'remote',
+    environmentSelector: 'mac-mini',
+    source: 'environment',
+    botCount: 2,
+    online: true,
+    writable: true
+  }
+  const remoteClientHost: HostSummary = {
+    id: 'client:laptop-1',
+    label: 'Laptop Client',
+    kind: 'remote',
+    environmentSelector: null,
+    source: 'client',
+    botCount: 1,
+    online: true,
+    writable: false
+  }
+
+  const localBots = createSampleBots().slice(0, 2)
+  const remoteBots: BotInfo[] = [
+    buildRemoteBotInfo({ id: 'rb-1', name: 'lead-bot', paused: false }, 'env:mac-mini', 0),
+    buildRemoteBotInfo({ id: 'rb-2', name: 'ops-bot', paused: false }, 'env:mac-mini', 1)
+  ]
+  const clientBots: BotInfo[] = [
+    buildRemoteBotInfo({ id: 'cb-1', name: 'design-bot', paused: false }, 'client:laptop-1', 0)
+  ]
+
+  const remoteSetCalls: Array<{ botName: string; target: BotConfig; envSel?: string | null }> = []
+
+  const backend: OrcaBackend = {
+    async readOrcaUiLanguage() {
+      return 'en-US'
+    },
+    async listBots() {
+      return { bots: localBots, warnings: [] }
+    },
+    async listHosts() {
+      return {
+        hosts: [localHost, remoteWritableHost, remoteClientHost],
+        localBots,
+        remoteBotsByHost: {
+          'env:mac-mini': remoteBots,
+          'client:laptop-1': clientBots
+        },
+        warnings: []
+      }
+    },
+    async listCatalog(_locale, envSel) {
+      return {
+        engines: createSampleCatalog(),
+        warnings: [],
+        catalogFallback: envSel === 'mac-mini' ? false : false
+      }
+    },
+    async listUsage() {
+      return { usage: createSampleUsage(), warnings: [] }
+    },
+    async setBotConfig(botName, target, _previous, envSel) {
+      remoteSetCalls.push({ botName, target: { ...target }, envSel })
+    },
+    async openBotHome(botName) {
+      return { opened: true, mode: 'new_window' }
+    },
+    async openPanel() {}
+  }
+
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, backend) },
+    { host }
+  )
+
+  // 1. Remote state must be strictly isolated: empty usage, configReadable=false, no local defaults leaked
+  const remoteBefore = await worker.request('switcher.getState', { hostId: 'env:mac-mini', locale: 'en-US' })
+  assertStrictJsonValue(remoteBefore, 'remoteBefore')
+  assert.equal(remoteBefore.activeHostId, 'env:mac-mini')
+  assert.equal(remoteBefore.hosts.length, 3)
+  assert.equal(remoteBefore.bots.length, 2)
+  assert.deepEqual(remoteBefore.usage, {})
+  assert.equal(remoteBefore.bots[0]!.configReadable, false)
+  assert.deepEqual(remoteBefore.bots[0]!.current, { agent: '', model: '', effort: '' })
+  assert.equal(remoteBefore.bots[0]!.lastApplied, null)
+
+  // 2. Push changes to remote host -> passes environmentSelector and persists Applied config in storage:own
+  const pushRes = await worker.request('switcher.applyChanges', {
+    hostId: 'env:mac-mini',
+    locale: 'en-US',
+    changes: {
+      'ops-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+    }
+  })
+  assertStrictJsonValue(pushRes, 'pushRes')
+  assert.equal(pushRes.summary.succeeded, 1)
+  assert.equal(pushRes.summary.failed, 0)
+  assert.equal(remoteSetCalls.length, 1)
+  assert.equal(remoteSetCalls[0]!.botName, 'ops-bot')
+  assert.equal(remoteSetCalls[0]!.envSel, 'mac-mini')
+
+  // Remembered in storage:own and hydrated as lastApplied
+  const storedApplied = host.data().storage[REMOTE_APPLIED_STORAGE_KEY] as Record<string, Record<string, unknown>>
+  assert.ok(storedApplied && storedApplied['env:mac-mini'] && storedApplied['env:mac-mini']!['ops-bot'])
+  const opsAfter = pushRes.state.bots.find((b) => b.name === 'ops-bot')!
+  assert.equal(opsAfter.lastApplied?.agent, 'codex')
+  assert.equal(opsAfter.lastApplied?.model, 'gpt-6.3-astra')
+  assert.equal(opsAfter.lastApplied?.effort, 'high')
+  // Untouched remote bot stays null (honest write-only)
+  const leadAfter = pushRes.state.bots.find((b) => b.name === 'lead-bot')!
+  assert.equal(leadAfter.lastApplied, null)
+
+  // 3. Per-host preset isolation: saving a remote preset does not leak into local presets
+  await worker.request('switcher.savePreset', {
+    hostId: 'env:mac-mini',
+    name: 'Remote Codex Deck',
+    entries: {
+      'lead-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+      'ops-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+    },
+    locale: 'en-US'
+  })
+  const localState = await worker.request('switcher.getState', { hostId: LOCAL_HOST_ID, locale: 'en-US' })
+  assert.equal(localState.presets.length, 0)
+  const remoteState = await worker.request('switcher.getState', { hostId: 'env:mac-mini', locale: 'en-US' })
+  assert.equal(remoteState.presets.length, 1)
+  assert.equal(remoteState.presets[0]!.name, 'Remote Codex Deck')
+  assert.equal(filterPresetsForHost(remoteState.presets, LOCAL_HOST_ID).length, 0)
+
+  // 4. Attempting to push to a read-only connected client fails cleanly without calling setBotConfig
+  await assert.rejects(
+    () =>
+      worker.request('switcher.applyChanges', {
+        hostId: 'client:laptop-1',
+        locale: 'en-US',
+        changes: {
+          'design-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+        }
+      }),
+    (err: unknown) => (err as { code?: string })?.code === 'invalid_params'
+  )
+  assert.equal(remoteSetCalls.length, 1)
+
+  assert.equal(worker.refusals.length, 0)
+  await worker.deactivate()
+})
+
+test('tracked plugin source files contain zero personal identifiers or local user paths', () => {
+  const filesToScan = [
+    'orca-plugin.json',
+    'README.md',
+    'panel/index.html',
+    'src/protocol.ts',
+    'src/i18n.ts',
+    'src/presets.ts',
+    'src/model-display.ts',
+    'src/orca-backend.ts',
+    'src/worker.ts',
+    'src/bot-tokens.ts'
+  ]
+  // Build pattern dynamically so this test file itself stays clean
+  const forbidden = new RegExp(
+    [
+      '\\u6258\\u5c3c',
+      'cs' + 'os',
+      'team\\s*-\\s*' + 'leader',
+      '/Users/' + 'tony',
+      '\\u9500\\u552e\\u6613'
+    ].join('|'),
+    'i'
+  )
+  for (const relPath of filesToScan) {
+    const content = readFileSync(join(process.cwd(), relPath), 'utf8')
+    assert.equal(forbidden.test(content), false, `Sanitization check failed on ${relPath}`)
+  }
 })

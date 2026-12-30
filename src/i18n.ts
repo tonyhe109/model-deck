@@ -169,7 +169,10 @@ export function getWorkerStrings(locale: UiLocale) {
         `读取会话归属索引失败，暂无法统计今日 Token（${msg}）`,
       warnTokenCollectFailed: (msg: string) =>
         `统计今日 Token 失败（${msg}）`,
-      errBotNotFound: '未在本机找到该 Bot，已跳过',
+      errBotNotFound: '未在目标主机找到该 Bot，已跳过',
+      errHostNotFound: (hostId: string) => `未找到目标主机：${hostId}`,
+      errRemoteHostReadOnly: (label: string) =>
+        `远端主机「${label}」当前为已连接客户端，尚未配对为可写环境（请先通过 orca environment add 配对后再远程切换）`,
       errEmptyTargetAgent: '目标引擎不能为空',
       errInvalidChanges: '缺少有效的变更配置',
       errPresetNameEmpty: '方案名称不能为空',
@@ -236,7 +239,10 @@ export function getWorkerStrings(locale: UiLocale) {
       `Failed to read session attribution index; daily token stats unavailable (${msg})`,
     warnTokenCollectFailed: (msg: string) =>
       `Failed to collect daily token usage (${msg})`,
-    errBotNotFound: 'Bot not found on this machine; skipped',
+    errBotNotFound: 'Bot not found on target host; skipped',
+    errHostNotFound: (hostId: string) => `Target host not found: ${hostId}`,
+    errRemoteHostReadOnly: (label: string) =>
+      `Remote host "${label}" is a connected client without a saved environment selector (pair it with "orca environment add" to enable remote writes)`,
     errEmptyTargetAgent: 'Target engine cannot be empty',
     errInvalidChanges: 'Missing valid configuration changes',
     errPresetNameEmpty: 'Preset name cannot be empty',
