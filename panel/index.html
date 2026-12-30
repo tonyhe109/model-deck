@@ -1001,7 +1001,7 @@
     background: var(--sw-accent);
   }
 
-  /* ========= 4. 清爽 4 列高密度矩阵 ========= */
+  /* ========= 4. 清爽 5 列高密度矩阵（含今日 Token 列） ========= */
   .bot-table {
     border: 1px solid var(--sw-border);
     border-radius: 10px;
@@ -1012,7 +1012,7 @@
 
   .bot-row {
     display: grid;
-    grid-template-columns: 18px minmax(202px, 1.08fr) minmax(194px, 1.08fr) minmax(206px, 0.96fr);
+    grid-template-columns: 18px minmax(186px, 1.15fr) 68px minmax(150px, 0.92fr) minmax(168px, 0.96fr);
     align-items: center;
     gap: 10px;
     height: 39px;
@@ -1020,6 +1020,46 @@
     border-bottom: 1px solid var(--sw-border);
     position: relative;
     transition: background 0.12s ease;
+  }
+
+  .th-num {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .token-cell {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+    height: 26px;
+    padding: 0 4px;
+    margin: 0 -4px;
+    border-radius: 6px;
+    cursor: default;
+    outline: none;
+    transition: background 0.12s ease;
+  }
+
+  .token-cell:hover,
+  .token-cell:focus-visible {
+    background: var(--pop-hover);
+  }
+
+  .token-val {
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    color: var(--sw-fg);
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  .token-val.is-muted {
+    color: var(--sw-muted-fg);
+    font-weight: 400;
+    opacity: 0.78;
   }
 
   .bot-row:last-child {
@@ -1961,7 +2001,7 @@
     transition: left 0.14s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  /* ========= 悬浮 Tooltip 与图例浮层 ========= */
+  /* ========= 悬浮 Tooltip 与高价值 Bot 速览卡 ========= */
   .info-tooltip {
     position: fixed;
     z-index: 1300;
@@ -1982,6 +2022,17 @@
   .info-tooltip.visible {
     opacity: 1;
     transform: translateY(0);
+  }
+
+  .info-tooltip.is-bot-card {
+    width: 280px;
+    max-width: 288px;
+    padding: 10px 12px;
+    border-radius: 11px;
+  }
+
+  .info-tooltip.is-bot-card.visible {
+    pointer-events: auto;
   }
 
   .tip-line {
@@ -2084,45 +2135,47 @@
     color: var(--sw-muted-fg);
   }
 
-  /* SOUL 悬浮卡片 */
-  .tip-soul-head {
+  /* 高价值 Bot 速览卡（3 层清爽结构，约 280px） */
+  .qcard-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
   }
 
-  .tip-soul-id {
+  .qcard-id {
     display: inline-flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
   }
 
-  .tip-soul-avatar .bot-avatar-img,
-  .tip-soul-avatar .bot-avatar-emoji,
-  .tip-soul-avatar .bot-avatar-fallback {
+  .qcard-avatar .bot-avatar-img,
+  .qcard-avatar .bot-avatar-emoji,
+  .qcard-avatar .bot-avatar-fallback {
     width: 28px;
     height: 28px;
     font-size: 12px;
   }
 
-  .tip-soul-names {
+  .qcard-names {
     display: flex;
     flex-direction: column;
     min-width: 0;
+    gap: 1px;
   }
 
-  .tip-soul-botname {
-    font-size: 12px;
+  .qcard-botname {
+    font-size: 12.5px;
     font-weight: 600;
     color: var(--sw-fg);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    letter-spacing: -0.01em;
   }
 
-  .tip-soul-sub {
+  .qcard-tag {
     font-size: 10.5px;
     color: var(--sw-muted-fg);
     white-space: nowrap;
@@ -2155,36 +2208,86 @@
     color: var(--orca-amber-text);
   }
 
-  .tip-soul-title {
+  .qcard-positioning {
+    margin-top: 8px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--sw-fg);
+    opacity: 0.88;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+
+  .qcard-metrics {
+    margin-top: 9px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .qcard-metric {
+    background: var(--sw-muted);
+    border: 1px solid var(--sw-border);
+    border-radius: 7.5px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .qcard-metric-full {
+    grid-column: 1 / -1;
+  }
+
+  .qcard-metric-label {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--sw-muted-fg);
+    letter-spacing: 0.01em;
+  }
+
+  .qcard-metric-val {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--sw-fg);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .qcard-metric-sub {
+    font-size: 10px;
+    color: var(--sw-muted-fg);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .qcard-config-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: 11.5px;
     font-weight: 600;
     color: var(--sw-fg);
-    margin-bottom: 4px;
+    min-width: 0;
   }
 
-  .tip-soul-body {
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--sw-fg);
-    opacity: 0.9;
-    white-space: pre-line;
-    word-break: break-word;
-    display: -webkit-box;
-    -webkit-line-clamp: 9;
-    -webkit-box-orient: vertical;
+  .qcard-config-row svg {
+    flex-shrink: 0;
+  }
+
+  .qcard-config-text {
+    white-space: nowrap;
     overflow: hidden;
-  }
-
-  .tip-soul-foot {
-    margin-top: 7px;
-    padding-top: 6px;
-    border-top: 1px solid var(--sw-border);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 10px;
-    color: var(--sw-muted-fg);
+    text-overflow: ellipsis;
+    min-width: 0;
   }
 
   /* ========= 窄屏自适应（<= 620px） ========= */
@@ -2201,8 +2304,12 @@
       gap: 6px 8px;
     }
     .bot-row > :nth-child(3),
-    .bot-row > :nth-child(4) {
+    .bot-row > :nth-child(4),
+    .bot-row > :nth-child(5) {
       grid-column: 2;
+    }
+    .token-cell {
+      justify-content: flex-start;
     }
     .live-glyph {
       max-width: none;
@@ -2303,6 +2410,62 @@
     ultra: 'Ultra',
     persistent: 'Persist'
   };
+
+  const EFFORT_FULL = {
+    off: 'Off',
+    minimal: 'Minimal',
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra High',
+    max: 'Max',
+    ultra: 'Ultra',
+    persistent: 'Persistent'
+  };
+
+  const BOT_CARD_OPEN_DELAY_MS = 380;
+  const BOT_CARD_CLOSE_DELAY_MS = 150;
+
+  function stripModelBrandPrefix(label) {
+    const raw = String(label ?? '').trim();
+    if (!raw) return '';
+    const match = raw.match(/^(?:Gemini|GPT|Claude)[\s-]+(.+)$/i);
+    if (!match || !match[1]) return raw;
+    let rest = match[1].trim();
+    rest = rest.replace(/^(\d+(?:\.\d+)?)-([A-Za-z])/g, '$1 $2').trim();
+    const meaningful = rest.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '');
+    if (!rest || meaningful.length < 2) return raw;
+    return rest;
+  }
+
+  function formatCompactTokens(total, status = 'ok') {
+    if (status === 'unavailable' || total === null || total === undefined || !Number.isFinite(total)) {
+      return '—';
+    }
+    const n = Math.max(0, Math.round(total));
+    if (n === 0) return '0';
+    if (n < 1_000) return String(n);
+    if (n < 100_000) {
+      return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+    }
+    if (n < 999_500) {
+      return `${Math.round(n / 1_000)}K`;
+    }
+    if (n < 100_000_000) {
+      return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+    }
+    if (n < 999_500_000) {
+      return `${Math.round(n / 1_000_000)}M`;
+    }
+    return `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
+  }
+
+  function formatEffortFullLabel(effort) {
+    if (!effort) return '自动';
+    const key = String(effort).toLowerCase();
+    if (EFFORT_FULL[key]) return EFFORT_FULL[key];
+    return effort.charAt(0).toUpperCase() + effort.slice(1);
+  }
 
   const EFFORT_LEVEL = {
     off: 0,
@@ -2484,9 +2647,11 @@
             const efforts = Array.isArray(m.efforts)
               ? m.efforts.map((ef) => (typeof ef === 'string' ? ef : ef.value)).filter(Boolean)
               : [];
+            const label = (m.label || (knownModel && knownModel.label) || m.id).trim();
             return {
               id: m.id,
-              label: (m.label || (knownModel && knownModel.label) || m.id).trim(),
+              label,
+              shortLabel: stripModelBrandPrefix(label),
               code: knownModel ? knownModel.code : deriveFallbackCode(m.id),
               codeCls: knownModel ? knownModel.codeCls : 'code-fb',
               efforts,
@@ -2551,6 +2716,7 @@
       return {
         id: found.id,
         label: found.label,
+        shortLabel: found.shortLabel || stripModelBrandPrefix(found.label),
         code: found.code,
         codeCls: found.codeCls,
         efforts: found.efforts,
@@ -2562,6 +2728,7 @@
       return {
         id: '',
         label: '默认模型',
+        shortLabel: '默认模型',
         code: 'Def',
         codeCls: 'code-fb',
         efforts: ['low', 'medium', 'high'],
@@ -2578,6 +2745,7 @@
     return {
       id: String(modelId),
       label: prettyLabel,
+      shortLabel: stripModelBrandPrefix(prettyLabel),
       code: knownModel ? knownModel.code : deriveFallbackCode(modelId),
       codeCls: knownModel ? knownModel.codeCls : 'code-fb',
       efforts: ['low', 'medium', 'high'],
@@ -2632,6 +2800,10 @@
   window.__ORCA_SWITCHER_API__ = {
     get ENGINE_CATALOG() { return engineCatalog; },
     get USAGE() { return usageByAgent; },
+    BOT_CARD_OPEN_DELAY_MS,
+    BOT_CARD_CLOSE_DELAY_MS,
+    stripModelBrandPrefix,
+    formatCompactTokens,
     getEngineVisual,
     getModelBadge,
     resolveSignalLevel,
@@ -2757,8 +2929,74 @@
     el.querySelector('#feedbackCloseBtn').onclick = () => clearFeedback();
   }
 
-  /* ========= 悬浮 Tooltip & 图例 & 用量详情管理 ========= */
+  /* ========= 悬浮 Tooltip & 延迟缓冲 Bot 速览卡管理 ========= */
   const tooltipEl = document.getElementById('infoTooltip');
+  let tooltipMode = null; // 'bot-card' | 'instant' | null
+  let botCardOpenTimer = null;
+  let botCardCloseTimer = null;
+  let activeBotCardName = null;
+
+  function clearBotCardTimers() {
+    if (botCardOpenTimer) {
+      clearTimeout(botCardOpenTimer);
+      botCardOpenTimer = null;
+    }
+    if (botCardCloseTimer) {
+      clearTimeout(botCardCloseTimer);
+      botCardCloseTimer = null;
+    }
+  }
+
+  function cancelBotCardClose() {
+    if (botCardCloseTimer) {
+      clearTimeout(botCardCloseTimer);
+      botCardCloseTimer = null;
+    }
+  }
+
+  function scheduleBotCardOpen(anchorEl, bot) {
+    if (popoverState.open) return;
+    cancelBotCardClose();
+    if (botCardOpenTimer) {
+      clearTimeout(botCardOpenTimer);
+      botCardOpenTimer = null;
+    }
+    if (tooltipMode === 'bot-card' && activeBotCardName === bot.name && tooltipEl.classList.contains('visible')) {
+      return;
+    }
+    botCardOpenTimer = setTimeout(() => {
+      botCardOpenTimer = null;
+      if (popoverState.open || !document.contains(anchorEl)) return;
+      showBotQuickCard(anchorEl, bot);
+    }, BOT_CARD_OPEN_DELAY_MS);
+  }
+
+  function scheduleBotCardClose() {
+    if (botCardOpenTimer) {
+      clearTimeout(botCardOpenTimer);
+      botCardOpenTimer = null;
+    }
+    if (tooltipMode !== 'bot-card') return;
+    cancelBotCardClose();
+    botCardCloseTimer = setTimeout(() => {
+      botCardCloseTimer = null;
+      if (tooltipMode === 'bot-card') {
+        hideTooltip();
+      }
+    }, BOT_CARD_CLOSE_DELAY_MS);
+  }
+
+  tooltipEl.addEventListener('mouseenter', () => {
+    if (tooltipMode === 'bot-card') {
+      cancelBotCardClose();
+    }
+  });
+
+  tooltipEl.addEventListener('mouseleave', () => {
+    if (tooltipMode === 'bot-card') {
+      scheduleBotCardClose();
+    }
+  });
 
   function positionTooltip(anchorEl) {
     const rect = anchorEl.getBoundingClientRect();
@@ -2772,46 +3010,77 @@
     if (top < pad) {
       top = rect.bottom + 7;
     }
+    if (top + tipRect.height > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - tipRect.height - pad);
+    }
     tooltipEl.style.left = `${Math.round(left)}px`;
     tooltipEl.style.top = `${Math.round(top)}px`;
   }
 
-  function showSoulTooltip(anchorEl, bot) {
+  function showBotQuickCard(anchorEl, bot) {
     if (popoverState.open) return;
+    clearBotCardTimers();
+    tooltipMode = 'bot-card';
+    activeBotCardName = bot.name;
+
     const isPaused = Boolean(bot.paused);
     const statusPill = isPaused
       ? '<span class="tip-state-pill is-paused">⏸ 已暂停</span>'
       : '<span class="tip-state-pill is-running">● 运行中</span>';
-    const subParts = [];
-    if (bot.tag) subParts.push(bot.tag);
-    if (bot.folder) subParts.push(bot.folder);
-    const summaryText = bot.soulSummary || bot.specialty || '暂无 SOUL 简介';
-    const sourceLabel = bot.soulSource === 'soul_md' && bot.folder
-      ? `SOUL.md · ~/.orca/bots/${bot.folder}`
-      : bot.soulSource === 'specialty'
-        ? '来源：Bot 简介'
-        : '暂未配置 SOUL.md';
-    const rightHint = isPaused
-      ? '可在 Orca Bot 设置中恢复'
-      : '点击右侧 ↗ 跳转主页';
+    const positioning = bot.soulSummary || bot.specialty || '暂无定位说明';
+    const tk = bot.todayTokens || { total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0, sources: [], status: 'unavailable' };
+    const tokenTotalText = formatCompactTokens(tk.total, tk.status);
+    let tokenSubText = '暂未采集到数据';
+    if (tk.status === 'ok') {
+      if (tk.total > 0) {
+        tokenSubText = `入 ${formatCompactTokens(tk.input, 'ok')} · 出 ${formatCompactTokens(tk.output, 'ok')}`;
+      } else {
+        tokenSubText = '今日暂无消耗';
+      }
+    }
 
+    const chatsText = `${Number.isFinite(bot.chatsCount) ? bot.chatsCount : 0} 个会话`;
+    const chatsSubText = tk.status === 'ok' && tk.calls > 0
+      ? `今日 ${tk.calls} 次调用`
+      : (isPaused ? '已暂停调度' : '主页已就绪');
+
+    const liveCfg = applied[bot.name] || bot.current || { agent: '', model: '', effort: '' };
+    const engVis = getEngineVisual(liveCfg.agent);
+    const badge = getModelBadge(liveCfg.agent, liveCfg.model);
+    const effortFull = formatEffortFullLabel(liveCfg.effort);
+    const fullConfigLine = `${engVis.name} · ${badge.label} · ${effortFull}`;
+
+    tooltipEl.className = 'info-tooltip is-bot-card';
     tooltipEl.innerHTML = `
-      <div class="tip-soul-head">
-        <div class="tip-soul-id">
-          <span class="tip-soul-avatar">${renderBotAvatarVisualHTML(bot)}</span>
-          <div class="tip-soul-names">
-            <span class="tip-soul-botname">${escapeHtml(bot.name)}</span>
-            ${subParts.length ? `<span class="tip-soul-sub">${escapeHtml(subParts.join(' · '))}</span>` : ''}
+      <div class="qcard-head">
+        <div class="qcard-id">
+          <span class="qcard-avatar">${renderBotAvatarVisualHTML(bot)}</span>
+          <div class="qcard-names">
+            <span class="qcard-botname">${escapeHtml(bot.name)}</span>
+            ${bot.tag ? `<span class="qcard-tag">${escapeHtml(bot.tag)}</span>` : ''}
           </div>
         </div>
         ${statusPill}
       </div>
-      <div class="legend-sep"></div>
-      ${bot.soulTitle ? `<div class="tip-soul-title">${escapeHtml(bot.soulTitle)}</div>` : ''}
-      <div class="tip-soul-body">${escapeHtml(summaryText)}</div>
-      <div class="tip-soul-foot">
-        <span>${escapeHtml(sourceLabel)}</span>
-        <span>${escapeHtml(rightHint)}</span>
+      <div class="qcard-positioning">${escapeHtml(positioning)}</div>
+      <div class="qcard-metrics">
+        <div class="qcard-metric">
+          <span class="qcard-metric-label">今日 Token</span>
+          <span class="qcard-metric-val">${escapeHtml(tokenTotalText)}</span>
+          <span class="qcard-metric-sub">${escapeHtml(tokenSubText)}</span>
+        </div>
+        <div class="qcard-metric">
+          <span class="qcard-metric-label">活跃会话</span>
+          <span class="qcard-metric-val">${escapeHtml(chatsText)}</span>
+          <span class="qcard-metric-sub">${escapeHtml(chatsSubText)}</span>
+        </div>
+        <div class="qcard-metric qcard-metric-full">
+          <span class="qcard-metric-label">当前配置</span>
+          <span class="qcard-config-row" title="${escapeHtml(fullConfigLine)}">
+            ${engVis.renderIcon(12.5)}
+            <span class="qcard-config-text">${escapeHtml(fullConfigLine)}</span>
+          </span>
+        </div>
       </div>
     `;
     tooltipEl.setAttribute('aria-hidden', 'false');
@@ -2819,11 +3088,58 @@
     positionTooltip(anchorEl);
   }
 
+  function showTokenTooltip(anchorEl, bot) {
+    if (popoverState.open) return;
+    clearBotCardTimers();
+    tooltipMode = 'instant';
+    activeBotCardName = null;
+    tooltipEl.className = 'info-tooltip';
+
+    const tk = bot.todayTokens;
+    if (!tk || tk.status === 'unavailable') {
+      tooltipEl.innerHTML = `
+        <div class="tip-line">
+          <span class="tip-k">${escapeHtml(bot.name)} 今日 Token：</span>
+          <span class="tip-v">—</span>
+        </div>
+        <div class="legend-desc">当前引擎本地会话暂未记录 Token 明细或索引不可读</div>
+      `;
+    } else if (tk.total <= 0) {
+      tooltipEl.innerHTML = `
+        <div class="tip-line">
+          <span class="tip-k">${escapeHtml(bot.name)} 今日 Token：</span>
+          <span class="tip-v">0</span>
+        </div>
+        <div class="legend-desc">本地时区今日 00:00 至今暂无调用记录</div>
+      `;
+    } else {
+      const exactTotal = tk.total.toLocaleString('en-US');
+      const cacheNote = tk.cacheRead > 0 ? `（含缓存 ${formatCompactTokens(tk.cacheRead, 'ok')}）` : '';
+      const srcLabels = (tk.sources || []).map((s) => getEngineVisual(s).name).join(' + ');
+      tooltipEl.innerHTML = `
+        <div class="tip-line">
+          <span class="tip-k">${escapeHtml(bot.name)} 今日 Token：</span>
+          <span class="tip-v">${escapeHtml(exactTotal)}</span>
+        </div>
+        <div class="legend-desc">
+          输入 ${escapeHtml(formatCompactTokens(tk.input, 'ok'))}${escapeHtml(cacheNote)} · 输出 ${escapeHtml(formatCompactTokens(tk.output, 'ok'))} · ${tk.calls} 次调用${srcLabels ? ` · ${escapeHtml(srcLabels)}` : ''}
+        </div>
+      `;
+    }
+    tooltipEl.setAttribute('aria-hidden', 'false');
+    tooltipEl.classList.add('visible');
+    positionTooltip(anchorEl);
+  }
+
   function showLiveTooltip(anchorEl, origCfg, draftCfg, isChanged) {
     if (popoverState.open) return;
+    clearBotCardTimers();
+    tooltipMode = 'instant';
+    activeBotCardName = null;
+    tooltipEl.className = 'info-tooltip';
     const origBadge = getModelBadge(origCfg.agent, origCfg.model);
     const origVis = getEngineVisual(origCfg.agent);
-    const origEffText = origCfg.effort ? formatEffortLabel(origCfg.effort) : '自动';
+    const origEffText = origCfg.effort ? formatEffortFullLabel(origCfg.effort) : '自动';
     const origMeter = renderEffortMeterHTML(origCfg.effort, origBadge.efforts);
 
     if (!isChanged) {
@@ -2831,7 +3147,7 @@
         <div class="tip-line">
           <span class="tip-k">当前线上：</span>
           ${origVis.renderIcon(12.5)}
-          <span class="tip-v">${escapeHtml(origBadge.label)}</span>
+          <span class="tip-v">${escapeHtml(origVis.name)} · ${escapeHtml(origBadge.label)}</span>
           ${origMeter}
           <span class="tip-k">${escapeHtml(origEffText)}</span>
         </div>
@@ -2839,13 +3155,13 @@
     } else {
       const draftBadge = getModelBadge(draftCfg.agent, draftCfg.model);
       const draftVis = getEngineVisual(draftCfg.agent);
-      const draftEffText = draftCfg.effort ? formatEffortLabel(draftCfg.effort) : '自动';
+      const draftEffText = draftCfg.effort ? formatEffortFullLabel(draftCfg.effort) : '自动';
       const draftMeter = renderEffortMeterHTML(draftCfg.effort, draftBadge.efforts);
       tooltipEl.innerHTML = `
         <div class="tip-line">
           <span class="tip-k">当前线上：</span>
           ${origVis.renderIcon(12.5)}
-          <span class="tip-v">${escapeHtml(origBadge.label)}</span>
+          <span class="tip-v">${escapeHtml(origVis.name)} · ${escapeHtml(origBadge.label)}</span>
           ${origMeter}
           <span class="tip-k">${escapeHtml(origEffText)}</span>
         </div>
@@ -2853,7 +3169,7 @@
           <span class="tip-arrow">→</span>
           <span class="tip-k">待切换：</span>
           ${draftVis.renderIcon(12.5)}
-          <span class="tip-new">${escapeHtml(draftBadge.label)}</span>
+          <span class="tip-new">${escapeHtml(draftVis.name)} · ${escapeHtml(draftBadge.label)}</span>
           ${draftMeter}
           <span class="tip-new">${escapeHtml(draftEffText)}</span>
         </div>
@@ -2865,6 +3181,10 @@
   }
 
   function showUsageTooltip(anchorEl, agentId) {
+    clearBotCardTimers();
+    tooltipMode = 'instant';
+    activeBotCardName = null;
+    tooltipEl.className = 'info-tooltip';
     const vis = getEngineVisual(agentId);
     const usage = usageByAgent[agentId];
     if (!usage || usage.status !== 'ok' || !usage.windows || usage.windows.length === 0) {
@@ -2935,9 +3255,13 @@
 
   function showLegendTooltip(anchorEl) {
     if (popoverState.open) return;
+    clearBotCardTimers();
+    tooltipMode = 'instant';
+    activeBotCardName = null;
+    tooltipEl.className = 'info-tooltip';
     tooltipEl.innerHTML = `
-      <div class="legend-title">当前线上 · 模型全称与推理等级图例</div>
-      <div class="legend-desc">左侧显示引擎图标与完整模型名称（空间不足时省略，悬停查看全称），右侧以语义色阶分段能量胶囊直观区分推理强度：</div>
+      <div class="legend-title">当前线上 · 模型简名与推理等级图例</div>
+      <div class="legend-desc">左侧显示引擎 Logo 与去前缀模型名（悬停可查看完整引擎与模型全称），右侧以语义色阶分段能量胶囊直观区分推理强度：</div>
       <div class="legend-sep"></div>
       <div class="legend-effort-list">
         <div class="legend-effort-row">${renderEffortMeterHTML('low')}<span class="legend-effort-name">Low</span><span class="legend-effort-note">1 格 · 灰蓝 · 轻快低推理</span></div>
@@ -2953,7 +3277,10 @@
   }
 
   function hideTooltip() {
-    tooltipEl.classList.remove('visible');
+    clearBotCardTimers();
+    tooltipMode = null;
+    activeBotCardName = null;
+    tooltipEl.classList.remove('visible', 'is-bot-card');
     tooltipEl.setAttribute('aria-hidden', 'true');
   }
 
@@ -3376,6 +3703,7 @@
           eng.models.forEach((m) => {
             if (
               m.label.toLowerCase().includes(q) ||
+              (m.shortLabel || '').toLowerCase().includes(q) ||
               m.id.toLowerCase().includes(q) ||
               m.code.toLowerCase().includes(q) ||
               engMeta.includes(q)
@@ -3464,6 +3792,7 @@
     const engVis = getEngineVisual(cfg.agent);
     const badge = getModelBadge(cfg.agent, cfg.model);
     const effText = cfg.effort ? formatEffortLabel(cfg.effort) : '';
+    const fullTip = `${engVis.name} · ${badge.label} · ${formatEffortFullLabel(cfg.effort)}`;
 
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -3471,13 +3800,14 @@
       + (isChanged ? ' is-changed' : '')
       + (inBatch ? ' in-batch' : '')
       + (isOpen ? ' is-open' : '');
+    btn.title = fullTip;
     btn.setAttribute('aria-haspopup', 'dialog');
     btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
     btn.setAttribute('aria-label', ariaLabel);
 
     btn.innerHTML = `
       <span class="combo-icon">${engVis.renderIcon(14)}</span>
-      <span class="combo-model">${escapeHtml(badge.label)}</span>
+      <span class="combo-model">${escapeHtml(badge.shortLabel)}</span>
       ${effText ? `<span class="combo-effort">${escapeHtml(effText)}</span>` : ''}
       <span class="combo-chevron">${svgChevron(11.5)}</span>
     `;
@@ -4016,6 +4346,7 @@
         !bot.name.toLowerCase().includes(q) &&
         !(bot.tag || '').toLowerCase().includes(q) &&
         !badge.label.toLowerCase().includes(q) &&
+        !(badge.shortLabel || '').toLowerCase().includes(q) &&
         !cur.model.toLowerCase().includes(q) &&
         !engVis.shortName.toLowerCase().includes(q)
       ) {
@@ -4024,7 +4355,7 @@
       return true;
     });
 
-    /* 表头（4 列） */
+    /* 表头（5 列：勾选 / Bot / 今日 Token / 当前线上 / 目标配置） */
     const header = document.createElement('div');
     header.className = 'bot-row header';
 
@@ -4047,6 +4378,12 @@
     const thBot = document.createElement('div');
     thBot.textContent = 'Bot';
     header.appendChild(thBot);
+
+    const thTokens = document.createElement('div');
+    thTokens.className = 'th-num';
+    thTokens.textContent = '今日 Token';
+    thTokens.title = '本地时区今日 00:00 至今该 Bot 的累计 Token 消耗';
+    header.appendChild(thTokens);
 
     const thLive = document.createElement('div');
     thLive.className = 'th-with-info';
@@ -4132,7 +4469,7 @@
       const identity = document.createElement('div');
       identity.className = 'bot-identity';
       identity.tabIndex = 0;
-      identity.setAttribute('aria-label', `${bot.name}${bot.tag ? ' ' + bot.tag : ''}，${bot.paused ? '已暂停' : '运行中'}，悬停查看 SOUL`);
+      identity.setAttribute('aria-label', `${bot.name}${bot.tag ? ' ' + bot.tag : ''}，${bot.paused ? '已暂停' : '运行中'}，悬停查看速览卡`);
       identity.innerHTML = `
         <span class="bot-avatar-wrap" title="${bot.paused ? '已暂停' : '运行中'}">
           ${renderBotAvatarVisualHTML(bot)}
@@ -4144,10 +4481,10 @@
           ${bot.paused ? '<span class="bot-paused-badge">已暂停</span>' : ''}
         </span>
       `;
-      identity.onmouseenter = () => showSoulTooltip(identity, bot);
-      identity.onmouseleave = hideTooltip;
-      identity.onfocus = () => showSoulTooltip(identity, bot);
-      identity.onblur = hideTooltip;
+      identity.onmouseenter = () => scheduleBotCardOpen(identity, bot);
+      identity.onmouseleave = () => scheduleBotCardClose();
+      identity.onfocus = () => showBotQuickCard(identity, bot);
+      identity.onblur = () => scheduleBotCardClose();
       nameCell.appendChild(identity);
 
       const jumpBtn = document.createElement('button');
@@ -4180,7 +4517,22 @@
 
       row.appendChild(nameCell);
 
-      /* 列 3：当前线上（引擎图标 + 完整模型名 + 语义色阶分段能量胶囊）+ 变更箭头 */
+      /* 列 3：今日 Token（右对齐等宽紧凑数值） */
+      const tokenCell = document.createElement('div');
+      tokenCell.className = 'token-cell';
+      tokenCell.tabIndex = 0;
+      const tk = bot.todayTokens;
+      const tokenText = tk ? formatCompactTokens(tk.total, tk.status) : '—';
+      const isMutedToken = !tk || tk.status === 'unavailable' || tk.total <= 0;
+      tokenCell.setAttribute('aria-label', `${bot.name} 今日 Token：${tokenText}`);
+      tokenCell.innerHTML = `<span class="token-val${isMutedToken ? ' is-muted' : ''}">${escapeHtml(tokenText)}</span>`;
+      tokenCell.onmouseenter = () => showTokenTooltip(tokenCell, bot);
+      tokenCell.onmouseleave = hideTooltip;
+      tokenCell.onfocus = () => showTokenTooltip(tokenCell, bot);
+      tokenCell.onblur = hideTooltip;
+      row.appendChild(tokenCell);
+
+      /* 列 4：当前线上（引擎图标 + 去前缀模型名 + 语义色阶分段能量胶囊）+ 变更箭头 */
       const liveCell = document.createElement('div');
       liveCell.className = 'live-cell';
 
@@ -4191,7 +4543,7 @@
       glyph.innerHTML = `
         <span class="live-model-wrap">
           ${origEngVis.renderIcon(14)}
-          <span class="live-model-name">${escapeHtml(origBadge.label)}</span>
+          <span class="live-model-name">${escapeHtml(origBadge.shortLabel)}</span>
         </span>
         ${renderEffortMeterHTML(orig.effort, origBadge.efforts)}
       `;
@@ -4414,9 +4766,13 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && popoverState.open) {
-      e.preventDefault();
-      closePopover(true);
+    if (e.key === 'Escape') {
+      if (popoverState.open) {
+        e.preventDefault();
+        closePopover(true);
+      } else if (tooltipMode === 'bot-card') {
+        hideTooltip();
+      }
     }
   });
 

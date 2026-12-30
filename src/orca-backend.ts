@@ -2,6 +2,13 @@ import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import {
+  collectBotTodayTokens,
+  createEmptyBotTodayTokens,
+  querySqliteRawReadOnly,
+  type BotAttributionInput
+} from './bot-tokens.ts'
+import { extractOneLineSoulSummary } from './model-display.ts'
 import { KNOWN_BOT_TAGS, sortBots } from './presets.ts'
 import type {
   BotConfig,
@@ -18,6 +25,7 @@ export type ProfileBotLaunch = {
   id?: string
   name?: string
   folder?: string
+  folderWorkspaceId?: string
   avatar?: string
   chatSessionId?: string
   model: string
@@ -146,83 +154,11 @@ function isSafeFolderName(folder: string | null | undefined): folder is string {
   return !/[\\/]/.test(trimmed) && !trimmed.includes('..')
 }
 
-function cleanMarkdownInline(line: string): string {
-  return line
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 export function parseSoulMarkdown(
   markdown: string | null | undefined,
   fallbackSpecialty?: string
 ): { title: string | null; summary: string; source: BotSoulSource } {
-  const raw = typeof markdown === 'string' ? markdown.replace(/\r\n/g, '\n').trim() : ''
-  if (raw) {
-    const lines = raw.split('\n')
-    let title: string | null = null
-    const bodyLines: string[] = []
-    let seenHeadingCount = 0
-
-    for (const rawLine of lines) {
-      const trimmed = rawLine.trim()
-      if (!trimmed) continue
-      if (trimmed.startsWith('# ')) {
-        if (!title) {
-          title = cleanMarkdownInline(trimmed.slice(2))
-        }
-        continue
-      }
-      if (/^#{2,6}\s+/.test(trimmed)) {
-        seenHeadingCount += 1
-        if (seenHeadingCount > 2 && bodyLines.length >= 4) break
-        const headingText = cleanMarkdownInline(trimmed.replace(/^#{2,6}\s+/, ''))
-        if (headingText && bodyLines.length > 0) {
-          bodyLines.push(`【${headingText}】`)
-        }
-        continue
-      }
-      const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/)
-      if (bulletMatch && bulletMatch[1]) {
-        const cleaned = cleanMarkdownInline(bulletMatch[1])
-        if (cleaned) bodyLines.push(`• ${cleaned}`)
-      } else {
-        const cleaned = cleanMarkdownInline(trimmed)
-        if (cleaned) bodyLines.push(cleaned)
-      }
-      if (bodyLines.length >= 6) break
-    }
-
-    const joined = bodyLines.join('\n').trim()
-    const maxChars = 420
-    const summary =
-      joined.length > maxChars ? `${joined.slice(0, maxChars - 1).trimEnd()}…` : joined
-    if (summary || title) {
-      return {
-        title,
-        summary: summary || title || '',
-        source: 'soul_md'
-      }
-    }
-  }
-
-  const spec = typeof fallbackSpecialty === 'string' ? cleanMarkdownInline(fallbackSpecialty) : ''
-  if (spec) {
-    return {
-      title: null,
-      summary: spec.length > 320 ? `${spec.slice(0, 319).trimEnd()}…` : spec,
-      source: 'specialty'
-    }
-  }
-
-  return {
-    title: null,
-    summary: '',
-    source: 'none'
-  }
+  return extractOneLineSoulSummary(markdown, fallbackSpecialty)
 }
 
 export function readBotSoul(
@@ -467,10 +403,11 @@ export async function readProfileBotLaunchesFromDb(
   }
 
   try {
-    const { stdout } = await execFileAsync(
+    const stdout = await querySqliteRawReadOnly(
       resolveSqliteBin(),
-      ['-readonly', dbPath, "SELECT payload FROM profile_state_documents WHERE domain = 'bots';"],
-      10000
+      dbPath,
+      "SELECT payload FROM profile_state_documents WHERE domain = 'bots';",
+      false
     )
     const raw = stdout.trim()
     if (!raw) {
@@ -485,6 +422,10 @@ export async function readProfileBotLaunchesFromDb(
       const id = typeof item.id === 'string' ? item.id : undefined
       const name = typeof item.name === 'string' ? item.name : undefined
       const folder = typeof item.folder === 'string' && item.folder.trim() ? item.folder.trim() : undefined
+      const folderWorkspaceId =
+        typeof item.folderWorkspaceId === 'string' && item.folderWorkspaceId.trim()
+          ? item.folderWorkspaceId.trim()
+          : undefined
       const avatar = typeof item.avatar === 'string' && item.avatar.trim() ? item.avatar.trim() : undefined
       const chatSessionId =
         typeof item.chatSessionId === 'string' && item.chatSessionId.trim()
@@ -502,6 +443,7 @@ export async function readProfileBotLaunchesFromDb(
         id,
         name,
         folder,
+        folderWorkspaceId,
         avatar,
         chatSessionId,
         model,
@@ -766,42 +708,71 @@ export function createOrcaBackend(): OrcaBackend {
         (raw): raw is Record<string, unknown> => isRecord(raw) && typeof raw.name === 'string'
       )
 
-      const bots: BotInfo[] = await Promise.all(
-        botEntries.map(async (raw) => {
-          const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
-          const name = raw.name as string
-          const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
-          const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
-          const chats =
-            isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
-          const specialty = typeof raw.specialty === 'string' ? raw.specialty : ''
-          const folder = launch?.folder ?? null
-          const avatar = await loadBotAvatar(folder, launch?.avatar ?? null)
-          const soul = readBotSoul(folder, specialty)
+      const attributionInputs: BotAttributionInput[] = botEntries.map((raw) => {
+        const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
+        const name = raw.name as string
+        const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
+        const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
+        return {
+          id,
+          name,
+          agent,
+          folderWorkspaceId: launch?.folderWorkspaceId ?? null,
+          chatSessionId: launch?.chatSessionId ?? null
+        }
+      })
 
-          return {
-            id,
-            name,
-            tag: KNOWN_BOT_TAGS[name] ?? '',
-            paused: Boolean(raw.paused),
-            specialty,
-            folder,
-            avatarDataUrl: avatar.dataUrl,
-            avatarEmoji: avatar.emoji,
-            soulTitle: soul.title,
-            soulSummary: soul.summary,
-            soulSource: soul.source,
-            homeChatId: launch?.chatSessionId ?? null,
-            chatsCount: chats,
-            sidebarOrder: launch ? launch.sidebarOrder : 999,
-            current: {
-              agent,
-              model: launch?.model ?? '',
-              effort: launch?.effort ?? ''
+      const [tokensRes, botsPartial] = await Promise.all([
+        collectBotTodayTokens(attributionInputs, {
+          appDataDir: resolveOrcaAppDataDir(),
+          sqliteBin: resolveSqliteBin()
+        }),
+        Promise.all(
+          botEntries.map(async (raw) => {
+            const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
+            const name = raw.name as string
+            const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
+            const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
+            const chats =
+              isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
+            const specialty = typeof raw.specialty === 'string' ? raw.specialty : ''
+            const folder = launch?.folder ?? null
+            const avatar = await loadBotAvatar(folder, launch?.avatar ?? null)
+            const soul = readBotSoul(folder, specialty)
+
+            return {
+              id,
+              name,
+              tag: KNOWN_BOT_TAGS[name] ?? '',
+              paused: Boolean(raw.paused),
+              specialty,
+              folder,
+              avatarDataUrl: avatar.dataUrl,
+              avatarEmoji: avatar.emoji,
+              soulTitle: soul.title,
+              soulSummary: soul.summary,
+              soulSource: soul.source,
+              homeChatId: launch?.chatSessionId ?? null,
+              chatsCount: chats,
+              sidebarOrder: launch ? launch.sidebarOrder : 999,
+              current: {
+                agent,
+                model: launch?.model ?? '',
+                effort: launch?.effort ?? ''
+              }
             }
-          } satisfies BotInfo
-        })
-      )
+          })
+        )
+      ])
+
+      if (tokensRes.warnings.length > 0) {
+        warnings.push(...tokensRes.warnings)
+      }
+
+      const bots: BotInfo[] = botsPartial.map((partial) => ({
+        ...partial,
+        todayTokens: tokensRes.byBotId.get(partial.id) ?? createEmptyBotTodayTokens('unavailable')
+      }))
 
       return { bots: sortBots(bots), warnings }
     },

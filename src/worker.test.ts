@@ -1,7 +1,26 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import {
+  buildSessionToBotMap,
+  clearBotTokenFileCache,
+  collectBotTodayTokens,
+  createEmptyBotTodayTokens,
+  makeNativeSessionKey,
+  parseAgyTranscriptContent,
+  parseClaudeJsonlContent,
+  parseCodexRolloutContent,
+  parsePiJsonlContent
+} from './bot-tokens.ts'
+import {
+  extractOneLineSoulSummary,
+  formatCompactTokens,
+  HOVER_CARD_CLOSE_DELAY_MS,
+  HOVER_CARD_OPEN_DELAY_MS,
+  stripModelBrandPrefix
+} from './model-display.ts'
 import {
   buildBotSetArgs,
   loadBotAvatar,
@@ -11,6 +30,7 @@ import {
   readBotSoul,
   resolveOrcaAppDataDir,
   resolveOrcaBin,
+  resolveSqliteBin,
   type OrcaBackend
 } from './orca-backend.ts'
 import {
@@ -65,6 +85,16 @@ function createSampleBots(overrides?: Partial<Record<string, BotConfig>>): BotIn
     homeChatId: `home-chat-${idx + 1}`,
     chatsCount: 3,
     sidebarOrder: idx,
+    todayTokens: {
+      total: (idx + 1) * 150_000,
+      input: (idx + 1) * 140_000,
+      output: (idx + 1) * 10_000,
+      cacheRead: (idx + 1) * 100_000,
+      cacheWrite: 0,
+      calls: idx + 1,
+      sources: ['antigravity'],
+      status: 'ok'
+    },
     current: overrides?.[name] ? { ...overrides[name]! } : { ...cfg }
   }))
 }
@@ -522,6 +552,7 @@ test('commands switch presets, skip unlisted bots, notify user, and open panel',
       homeChatId: null,
       chatsCount: 0,
       sidebarOrder: 99,
+      todayTokens: createEmptyBotTodayTokens('ok'),
       current: { agent: 'pi', model: 'google/gemini-2.5-flash', effort: 'medium' }
     }
   ]
@@ -716,30 +747,39 @@ test('resolveOrcaBin and resolveOrcaAppDataDir respect Orca runtime env vars', (
   }
 })
 
-test('parseSoulMarkdown and readBotSoul extract SOUL.md cleanly with specialty fallback and path safety', () => {
+test('parseSoulMarkdown and readBotSoul extract concise one-sentence positioning with specialty fallback and path safety', () => {
   const parsed = parseSoulMarkdown(
-    '# csos-lead · 产研总控\n\n我统筹 **CSOS** 项目。\n\n## 我做什么\n- 拆解交付物并核对证据\n- 守住范围与质量红线\n',
+    '# csos-lead · 产研总控\n\n我统筹 **CSOS** 项目，对交付结果负责：守范围、守质量。第二句补充说明不应铺满速览卡。\n\n## 我做什么\n- 拆解交付物并核对证据\n- 守住范围与质量红线\n',
     'fallback specialty'
   )
   assert.equal(parsed.source, 'soul_md')
   assert.equal(parsed.title, 'csos-lead · 产研总控')
-  assert.match(parsed.summary, /我统筹 CSOS 项目/)
-  assert.match(parsed.summary, /• 拆解交付物并核对证据/)
+  assert.equal(parsed.summary, '我统筹 CSOS 项目，对交付结果负责：守范围、守质量。')
+  assert.equal(parsed.summary.includes('拆解交付物'), false)
 
-  const fallback = parseSoulMarkdown('', '只做 **精准** 回退')
+  const longSentence = extractOneLineSoulSummary(
+    '# csos-ops\n\nCSOS 正式环境的运维与发布负责人，运行在托尼的 Mac mini 上，直属托尼；负责发布准备、正式发布、数据库核对和受控变更、线上版本与健康核验及异常上报。',
+    '',
+    62
+  )
+  assert.equal(longSentence.source, 'soul_md')
+  assert.ok(longSentence.summary.length <= 62, 'one-liner must respect max char budget')
+  assert.ok(longSentence.summary.endsWith('…'), 'truncated one-liner should end with ellipsis')
+
+  const fallback = parseSoulMarkdown('', '只做 **精准** 回退。额外细节忽略。')
   assert.equal(fallback.source, 'specialty')
   assert.equal(fallback.title, null)
-  assert.equal(fallback.summary, '只做 精准 回退')
+  assert.equal(fallback.summary, '只做 精准 回退。')
 
   const tempRoot = mkdtempSync(join(tmpdir(), 'orca-soul-test-'))
   try {
     mkdirSync(join(tempRoot, 'demo-bot'), { recursive: true })
-    writeFileSync(join(tempRoot, 'demo-bot', 'SOUL.md'), '# Demo Bot\n\n负责验证 SOUL 读取。')
+    writeFileSync(join(tempRoot, 'demo-bot', 'SOUL.md'), '# Demo Bot\n\n负责验证 SOUL 一句话定位提取。第二句不展示。')
 
     const fromDisk = readBotSoul('demo-bot', 'unused', tempRoot)
     assert.equal(fromDisk.source, 'soul_md')
     assert.equal(fromDisk.title, 'Demo Bot')
-    assert.match(fromDisk.summary, /负责验证 SOUL 读取/)
+    assert.equal(fromDisk.summary, '负责验证 SOUL 一句话定位提取。')
 
     // Path traversal folder must be rejected and safely fall back
     const unsafe = readBotSoul('../etc', 'safe fallback', tempRoot)
@@ -810,14 +850,349 @@ test('switcher.openBotHome routes bot home jump requests and validates params', 
   await worker.deactivate()
 })
 
-test('panel HTML renders full model names, semantic effort meters, avatars, SOUL hover, and home jump', () => {
+test('stripModelBrandPrefix strips redundant engine prefixes while preserving unclear or non-prefixed names', () => {
+  assert.equal(stripModelBrandPrefix('Gemini Neon'), 'Neon')
+  assert.equal(stripModelBrandPrefix('Gemini Carbon'), 'Carbon')
+  assert.equal(stripModelBrandPrefix('Gemini Helium'), 'Helium')
+  assert.equal(stripModelBrandPrefix('Gemini Hydrogen'), 'Hydrogen')
+  assert.equal(stripModelBrandPrefix('GPT-6.3 Astra'), '6.3 Astra')
+  assert.equal(stripModelBrandPrefix('GPT-6.3-Astra'), '6.3 Astra')
+  assert.equal(stripModelBrandPrefix('GPT-6.2 Sol'), '6.2 Sol')
+  assert.equal(stripModelBrandPrefix('GPT-6.2-Sol'), '6.2 Sol')
+  assert.equal(stripModelBrandPrefix('GPT-6-Sol'), '6 Sol')
+  assert.equal(stripModelBrandPrefix('Claude Opus 5.5'), 'Opus 5.5')
+  assert.equal(stripModelBrandPrefix('Gemini 2.5 Flash'), '2.5 Flash')
+  assert.equal(stripModelBrandPrefix('Orchestrator (Neon)'), 'Orchestrator (Neon)')
+  assert.equal(stripModelBrandPrefix('Orchestrator (Carbon)'), 'Orchestrator (Carbon)')
+  assert.equal(stripModelBrandPrefix('Gemini'), 'Gemini')
+  assert.equal(stripModelBrandPrefix('GPT-4'), 'GPT-4')
+  assert.equal(stripModelBrandPrefix(''), '')
+})
+
+test('formatCompactTokens formats counts cleanly and handles zero / unavailable', () => {
+  assert.equal(formatCompactTokens(0, 'ok'), '0')
+  assert.equal(formatCompactTokens(420, 'ok'), '420')
+  assert.equal(formatCompactTokens(1_250, 'ok'), '1.3K')
+  assert.equal(formatCompactTokens(12_400, 'ok'), '12.4K')
+  assert.equal(formatCompactTokens(148_200, 'ok'), '148K')
+  assert.equal(formatCompactTokens(1_240_000, 'ok'), '1.2M')
+  assert.equal(formatCompactTokens(50_210_424, 'ok'), '50.2M')
+  assert.equal(formatCompactTokens(115_320_720, 'ok'), '115M')
+  assert.equal(formatCompactTokens(1_250_000_000, 'ok'), '1.25B')
+  assert.equal(formatCompactTokens(0, 'unavailable'), '—')
+  assert.equal(formatCompactTokens(null, 'ok'), '—')
+})
+
+test('buildSessionToBotMap maps direct chats, folder workspaces, and dispatches while excluding ambiguous sessions', () => {
+  const bots = [
+    {
+      id: 'bot-a',
+      name: 'team - dev',
+      agent: 'antigravity',
+      folderWorkspaceId: 'fw-dev',
+      chatSessionId: 'chat-home-dev'
+    },
+    {
+      id: 'bot-b',
+      name: 'team - qa',
+      agent: 'codex',
+      folderWorkspaceId: 'fw-qa',
+      chatSessionId: 'chat-home-qa'
+    }
+  ]
+
+  const sessionRows = [
+    // 1. Direct home chat for bot-a
+    {
+      session_id: 'chat-home-dev',
+      workspace_id: null,
+      provider: 'antigravity',
+      handle_chain: JSON.stringify([{ handle: { agent: 'antigravity', nativeId: 'agy-home-1' } }])
+    },
+    // 2. Secondary chat inside bot-a's folder workspace
+    {
+      session_id: 'chat-sub-dev',
+      workspace_id: 'folder:fw-dev',
+      provider: 'antigravity',
+      handle_chain: JSON.stringify([{ handle: { agent: 'antigravity', nativeId: 'agy-sub-1' } }])
+    },
+    // 3. Dispatched worker attributed to bot-b via bot_work
+    {
+      session_id: 'worker-qa-1',
+      workspace_id: null,
+      provider: 'codex',
+      handle_chain: JSON.stringify([{ handle: { agent: 'codex', threadId: 'codex-thread-qa' } }])
+    },
+    // 4. Dispatched worker attributed to bot-a via creator_orca_session_id
+    {
+      session_id: 'worker-dev-child',
+      workspace_id: null,
+      provider: 'pi',
+      handle_chain: JSON.stringify([
+        { handle: { agent: 'pi', sessionId: '2026-12-30_11111111-2222-3333-4444-555555555555.jsonl' } }
+      ])
+    },
+    // 5. Unowned personal session (must NOT be mapped)
+    {
+      session_id: 'personal-chat',
+      workspace_id: null,
+      provider: 'antigravity',
+      handle_chain: JSON.stringify([{ handle: { agent: 'antigravity', nativeId: 'agy-personal' } }])
+    },
+    // 6. Ambiguous native session shared by two bots (must NOT be mapped)
+    {
+      session_id: 'chat-home-qa',
+      workspace_id: 'folder:fw-qa',
+      provider: 'codex',
+      handle_chain: JSON.stringify([{ handle: { agent: 'codex', threadId: 'shared-thread' } }])
+    },
+    {
+      session_id: 'chat-sub-dev-2',
+      workspace_id: 'folder:fw-dev',
+      provider: 'codex',
+      handle_chain: JSON.stringify([{ handle: { agent: 'codex', threadId: 'shared-thread' } }])
+    }
+  ]
+
+  const botWorkRows = [{ dispatch_id: 'disp-qa', bot_id: 'bot-b' }]
+  const dispatchRows = [
+    { id: 'disp-qa', assignee_orca_session_id: 'worker-qa-1', creator_orca_session_id: 'personal-chat' },
+    { id: 'disp-dev-child', assignee_orca_session_id: 'worker-dev-child', creator_orca_session_id: 'chat-home-dev' }
+  ]
+
+  const map = buildSessionToBotMap(bots, sessionRows, botWorkRows, dispatchRows)
+  assert.equal(map.get(makeNativeSessionKey('antigravity', 'agy-home-1')), 'bot-a')
+  assert.equal(map.get(makeNativeSessionKey('antigravity', 'agy-sub-1')), 'bot-a')
+  assert.equal(map.get(makeNativeSessionKey('codex', 'codex-thread-qa')), 'bot-b')
+  assert.equal(map.get(makeNativeSessionKey('pi', '11111111-2222-3333-4444-555555555555')), 'bot-a')
+  assert.equal(map.get(makeNativeSessionKey('antigravity', 'agy-personal')), undefined)
+  assert.equal(map.get(makeNativeSessionKey('codex', 'shared-thread')), undefined)
+})
+
+test('token transcript parsers deduplicate steps/pairs and filter strictly to today local window', () => {
+  const startMs = Date.parse('2026-12-30T00:00:00Z')
+  const endMs = Date.parse('2026-12-30T23:59:59Z')
+
+  // Antigravity: partial step overwrite + yesterday exclusion + cache_read accounting
+  const agyJsonl = [
+    JSON.stringify({ source: 'MODEL', step_index: 1, created_at: '2026-12-29T23:59:00Z', input_tokens: 9999, output_tokens: 100, cache_read_tokens: 0 }),
+    JSON.stringify({ source: 'MODEL', step_index: 2, created_at: '2026-12-30T05:00:00Z', input_tokens: 1000, output_tokens: 50, cache_read_tokens: 4000 }),
+    JSON.stringify({ source: 'MODEL', step_index: 2, created_at: '2026-12-30T05:00:02Z', input_tokens: 1000, output_tokens: 200, cache_read_tokens: 4000 }),
+    JSON.stringify({ source: 'USER', step_index: 3, created_at: '2026-12-30T05:01:00Z', input_tokens: 500, output_tokens: 50 })
+  ].join('\n')
+  const agyEvents = parseAgyTranscriptContent(agyJsonl, 'sid-agy', startMs, endMs)
+  assert.equal(agyEvents.length, 1)
+  assert.equal(agyEvents[0]!.input, 5000)
+  assert.equal(agyEvents[0]!.output, 200)
+  assert.equal(agyEvents[0]!.cacheRead, 4000)
+
+  // Codex: complementary token_usage_record + event_msg:token_count pair must NOT double-count
+  const codexJsonl = [
+    JSON.stringify({ timestamp: '2026-12-30T01:00:00Z', type: 'session_meta', payload: { id: 'codex-1' } }),
+    JSON.stringify({ timestamp: '2026-12-30T01:00:01Z', type: 'turn_context', payload: { turn_id: 'turn-1' } }),
+    JSON.stringify({
+      timestamp: '2026-12-30T01:00:05Z',
+      type: 'token_usage_record',
+      payload: {
+        turn_id: 'turn-1',
+        response_id: 'resp-1',
+        usage: { input_tokens: 18301, cached_input_tokens: 11520, cache_write_input_tokens: 0, output_tokens: 185 }
+      }
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-30T01:00:05.200Z',
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: { input_tokens: 18301, cached_input_tokens: 11520, cache_write_input_tokens: 0, output_tokens: 185 },
+          last_token_usage: { input_tokens: 18301, cached_input_tokens: 11520, cache_write_input_tokens: 0, output_tokens: 185 }
+        }
+      }
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-30T01:01:00Z',
+      type: 'compacted',
+      payload: {
+        compaction_response_id: 'resp-compact',
+        latest_token_usage_record: {
+          response_id: 'resp-compact',
+          usage: { input_tokens: 4000, cached_input_tokens: 2000, cache_write_input_tokens: 0, output_tokens: 300 }
+        }
+      }
+    })
+  ].join('\n')
+  const codexEvents = parseCodexRolloutContent(codexJsonl, 'fallback', startMs, endMs)
+  assert.equal(codexEvents.length, 2)
+  assert.equal(codexEvents[0]!.sessionId, 'codex-1')
+  assert.equal(codexEvents[0]!.input, 18301)
+  assert.equal(codexEvents[0]!.output, 185)
+  assert.equal(codexEvents[0]!.cacheRead, 11520)
+  assert.equal(codexEvents[1]!.input, 4000)
+  assert.equal(codexEvents[1]!.output, 300)
+
+  // Claude: streaming chunks with same message id + requestId deduplicate to latest
+  const claudeJsonl = [
+    JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-12-30T02:00:00Z',
+      sessionId: 'cl-1',
+      requestId: 'req-1',
+      message: { id: 'msg-1', usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 500, cache_creation_input_tokens: 0 } }
+    }),
+    JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-12-30T02:00:02Z',
+      sessionId: 'cl-1',
+      requestId: 'req-1',
+      message: { id: 'msg-1', usage: { input_tokens: 100, output_tokens: 80, cache_read_input_tokens: 500, cache_creation_input_tokens: 50 } }
+    })
+  ].join('\n')
+  const claudeEvents = parseClaudeJsonlContent(claudeJsonl, 'cl-1', startMs, endMs)
+  assert.equal(claudeEvents.length, 1)
+  assert.equal(claudeEvents[0]!.input, 650)
+  assert.equal(claudeEvents[0]!.output, 80)
+
+  // Pi: assistant message usage parsed cleanly
+  const piJsonl = [
+    JSON.stringify({ type: 'session', id: 'pi-uuid-1', timestamp: '2026-12-30T03:00:00Z' }),
+    JSON.stringify({
+      type: 'message',
+      id: 'm1',
+      timestamp: '2026-12-30T03:01:00Z',
+      message: { role: 'assistant', usage: { input: 200, output: 40, cacheRead: 300, cacheWrite: 0 } }
+    })
+  ].join('\n')
+  const piEvents = parsePiJsonlContent(piJsonl, 'fallback', startMs, endMs)
+  assert.equal(piEvents.length, 1)
+  assert.equal(piEvents[0]!.sessionId, 'pi-uuid-1')
+  assert.equal(piEvents[0]!.input, 500)
+  assert.equal(piEvents[0]!.output, 40)
+})
+
+test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite and marks unsupported engines unavailable', async () => {
+  clearBotTokenFileCache()
+  const tempRoot = mkdtempSync(join(tmpdir(), 'orca-tokens-e2e-'))
+  const fakeHome = join(tempRoot, 'home')
+  const fakeAppData = join(tempRoot, 'orca')
+  mkdirSync(fakeHome, { recursive: true })
+  mkdirSync(fakeAppData, { recursive: true })
+
+  try {
+    const sqliteBin = resolveSqliteBin()
+    const asdDb = join(fakeAppData, 'agent-session-domain.db')
+    const now = new Date()
+    const todayIso = now.toISOString()
+
+    const recAgy = JSON.stringify({
+      location: { executionHostId: 'local', wslDistro: null, workspaceId: 'folder:fw-1' },
+      provider: 'antigravity',
+      providerHandleChain: [{ handle: { agent: 'antigravity', nativeId: 'conv-agy-1' } }]
+    })
+    const recCodex = JSON.stringify({
+      location: { executionHostId: 'local', wslDistro: null, workspaceId: 'folder:fw-1' },
+      provider: 'codex',
+      providerHandleChain: [{ handle: { agent: 'codex', threadId: '11111111-2222-3333-4444-555555555555' } }]
+    })
+
+    execFileSync(sqliteBin, [
+      asdDb,
+      `CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+       INSERT INTO agent_session_records VALUES ('s1', '${recAgy.replace(/'/g, "''")}');
+       INSERT INTO agent_session_records VALUES ('s2', '${recCodex.replace(/'/g, "''")}');`
+    ])
+
+    // Write AGY transcript in a 32-hex slot
+    const agyDir = join(
+      fakeAppData,
+      'agy-sessions',
+      '0123456789abcdef0123456789abcdef',
+      'brain',
+      'conv-agy-1',
+      '.system_generated',
+      'logs'
+    )
+    mkdirSync(agyDir, { recursive: true })
+    writeFileSync(
+      join(agyDir, 'transcript_full.jsonl'),
+      JSON.stringify({
+        source: 'MODEL',
+        step_index: 1,
+        created_at: todayIso,
+        input_tokens: 1000,
+        cache_read_tokens: 9000,
+        output_tokens: 500
+      }) + '\n'
+    )
+
+    // Write Codex rollout
+    const codexDir = join(fakeHome, '.codex', 'sessions', '2026', '12', '30')
+    mkdirSync(codexDir, { recursive: true })
+    writeFileSync(
+      join(codexDir, 'rollout-2026-12-30T01-00-00-11111111-2222-3333-4444-555555555555.jsonl'),
+      [
+        JSON.stringify({ timestamp: todayIso, type: 'session_meta', payload: { id: '11111111-2222-3333-4444-555555555555' } }),
+        JSON.stringify({
+          timestamp: todayIso,
+          type: 'token_usage_record',
+          payload: {
+            response_id: 'r1',
+            usage: { input_tokens: 2000, cached_input_tokens: 500, cache_write_input_tokens: 0, output_tokens: 300 }
+          }
+        })
+      ].join('\n') + '\n'
+    )
+
+    const { byBotId, warnings } = await collectBotTodayTokens(
+      [
+        { id: 'bot-1', name: 'team - dev', agent: 'antigravity', folderWorkspaceId: 'fw-1', chatSessionId: null },
+        { id: 'bot-2', name: 'team - idle', agent: 'antigravity', folderWorkspaceId: 'fw-2', chatSessionId: null },
+        { id: 'bot-3', name: 'team - custom', agent: 'opencode', folderWorkspaceId: 'fw-3', chatSessionId: null }
+      ],
+      { appDataDir: fakeAppData, homeDir: fakeHome, now, sqliteBin, disableCache: true }
+    )
+
+    assert.equal(warnings.length, 0)
+    const b1 = byBotId.get('bot-1')!
+    assert.equal(b1.status, 'ok')
+    assert.equal(b1.total, 12800) // (1000+9000+500) + (2000+300)
+    assert.equal(b1.input, 12000)
+    assert.equal(b1.output, 800)
+    assert.equal(b1.calls, 2)
+    assert.deepEqual(b1.sources, ['antigravity', 'codex'])
+
+    const b2 = byBotId.get('bot-2')!
+    assert.equal(b2.status, 'ok')
+    assert.equal(b2.total, 0)
+
+    const b3 = byBotId.get('bot-3')!
+    assert.equal(b3.status, 'unavailable')
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('panel HTML implements stripped model labels, today token column, and 380ms/150ms buffered Bot quick card', () => {
   const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
   assert.match(html, /class="live-model-name"/)
   assert.match(html, /class="effort-meter lv-/)
   assert.match(html, /class="bot-avatar-wrap"/)
   assert.match(html, /class="bot-status-dot/)
-  assert.match(html, /function showSoulTooltip\(/)
+  assert.match(html, /tokenCell\.className = 'token-cell'/)
+  assert.match(html, /class="token-val/)
+  assert.match(html, /今日 Token/)
+  assert.match(html, /function stripModelBrandPrefix\(/)
+  assert.match(html, /function formatCompactTokens\(/)
+  assert.match(html, new RegExp(`BOT_CARD_OPEN_DELAY_MS\\s*=\\s*${HOVER_CARD_OPEN_DELAY_MS}`))
+  assert.match(html, new RegExp(`BOT_CARD_CLOSE_DELAY_MS\\s*=\\s*${HOVER_CARD_CLOSE_DELAY_MS}`))
+  assert.match(html, /function scheduleBotCardOpen\(/)
+  assert.match(html, /function scheduleBotCardClose\(/)
+  assert.match(html, /function showBotQuickCard\(/)
+  assert.match(html, /class="qcard-positioning"/)
+  assert.match(html, /class="qcard-metrics"/)
+  assert.match(html, /tooltipEl\.addEventListener\('mouseenter'/)
   assert.match(html, /switcher\.openBotHome/)
   assert.equal(/class="signal-bars"/.test(html), false)
   assert.equal(/class="model-code /.test(html), false)
+  assert.equal(/class="tip-soul-body"/.test(html), false)
 })

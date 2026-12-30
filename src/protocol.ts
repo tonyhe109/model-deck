@@ -8,6 +8,19 @@ export type BotConfig = {
 
 export type BotSoulSource = 'soul_md' | 'specialty' | 'none'
 
+export type BotTodayTokensStatus = 'ok' | 'unavailable'
+
+export type BotTodayTokens = {
+  total: number
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  calls: number
+  sources: string[]
+  status: BotTodayTokensStatus
+}
+
 export type BotInfo = {
   id: string
   name: string
@@ -23,6 +36,7 @@ export type BotInfo = {
   homeChatId: string | null
   chatsCount: number
   sidebarOrder: number
+  todayTokens: BotTodayTokens
   current: BotConfig
 }
 
