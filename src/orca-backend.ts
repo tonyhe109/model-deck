@@ -1,0 +1,570 @@
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { KNOWN_BOT_TAGS, sortBots } from './presets.ts'
+import type {
+  BotConfig,
+  BotInfo,
+  EffortOption,
+  EngineCatalogEntry,
+  EngineUsage,
+  ModelCatalogEntry,
+  UsageWindow
+} from './protocol.ts'
+
+export type ProfileBotLaunch = {
+  id?: string
+  name?: string
+  model: string
+  effort: string
+  sidebarOrder: number
+}
+
+export interface OrcaBackend {
+  listBots(): Promise<{ bots: BotInfo[]; warnings: string[] }>
+  listCatalog(): Promise<{ engines: EngineCatalogEntry[]; warnings: string[] }>
+  listUsage(): Promise<{ usage: Record<string, EngineUsage>; warnings: string[] }>
+  setBotConfig(botName: string, target: BotConfig, previous?: BotConfig): Promise<void>
+  openPanel(panelId: string): Promise<void>
+}
+
+type ExecResult = { stdout: string; stderr: string }
+
+function execFileAsync(
+  file: string,
+  args: readonly string[],
+  timeoutMs = 20000
+): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      {
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        maxBuffer: 16 * 1024 * 1024
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = (stderr || stdout || err.message || 'Unknown error').trim()
+          const wrapped = new Error(detail) as Error & { stdout?: string; stderr?: string }
+          wrapped.stdout = stdout
+          wrapped.stderr = stderr
+          reject(wrapped)
+          return
+        }
+        resolve({ stdout, stderr })
+      }
+    )
+  })
+}
+
+export function resolveOrcaBin(): string {
+  const fromEnv = process.env.ORCA_CLI_PATH?.trim()
+  if (fromEnv) return fromEnv
+  if (process.platform === 'darwin') {
+    const candidates = [
+      '/Applications/Orca.app/Contents/Resources/bin/orca',
+      '/opt/homebrew/bin/orca',
+      '/usr/local/bin/orca'
+    ]
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return 'orca'
+}
+
+export function resolveSqliteBin(): string {
+  if (process.platform === 'darwin' && existsSync('/usr/bin/sqlite3')) {
+    return '/usr/bin/sqlite3'
+  }
+  return 'sqlite3'
+}
+
+export function resolveOrcaAppDataDir(): string {
+  const custom = process.env.ORCA_APP_DATA_DIR?.trim()
+  if (custom) return custom
+  const home = homedir()
+  if (process.platform === 'darwin') {
+    return join(home, 'Library', 'Application Support', 'orca')
+  }
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || join(home, 'AppData', 'Roaming')
+    return join(appData, 'orca')
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || join(home, '.config')
+  return join(xdg, 'orca')
+}
+
+export function resolveActiveProfileDbPath(): string {
+  const appDir = resolveOrcaAppDataDir()
+  let activeProfileId = 'local-default'
+  try {
+    const indexPath = join(appDir, 'orca-profile-index.json')
+    if (existsSync(indexPath)) {
+      const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as { activeProfileId?: unknown }
+      if (typeof parsed.activeProfileId === 'string' && parsed.activeProfileId.trim()) {
+        activeProfileId = parsed.activeProfileId.trim()
+      }
+    }
+  } catch {
+    // Fallback to local-default when profile index cannot be read.
+  }
+  return join(appDir, 'profiles', activeProfileId, 'profile-state.db')
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseJsonResponse(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error('Orca CLI 返回空响应')
+  }
+  const parsed: unknown = JSON.parse(trimmed)
+  if (!isRecord(parsed)) {
+    throw new Error('Orca CLI 返回非对象 JSON')
+  }
+  if (parsed.ok === false) {
+    const errObj = isRecord(parsed.error) ? parsed.error : null
+    const msg =
+      (errObj && typeof errObj.message === 'string' && errObj.message) ||
+      'Orca CLI 执行失败'
+    throw new Error(msg)
+  }
+  return parsed
+}
+
+async function runOrcaJson(args: readonly string[], timeoutMs = 20000): Promise<unknown> {
+  const bin = resolveOrcaBin()
+  try {
+    const { stdout } = await execFileAsync(bin, args, timeoutMs)
+    const parsed = parseJsonResponse(stdout)
+    return parsed.result
+  } catch (error) {
+    const err = error as Error & { stdout?: string; stderr?: string }
+    const maybeJson = (err.stdout || err.stderr || '').trim()
+    if (maybeJson.startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(maybeJson)
+        if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === 'string') {
+          throw new Error(parsed.error.message)
+        }
+      } catch (inner) {
+        if (inner instanceof Error && inner.message && inner !== error && !inner.message.includes('JSON')) {
+          throw inner
+        }
+      }
+    }
+    throw error instanceof Error ? error : new Error(String(error))
+  }
+}
+
+export async function readProfileBotLaunchesFromDb(
+  dbPath: string = resolveActiveProfileDbPath()
+): Promise<{
+  byId: Map<string, ProfileBotLaunch>
+  byName: Map<string, ProfileBotLaunch>
+  warning?: string
+}> {
+  const byId = new Map<string, ProfileBotLaunch>()
+  const byName = new Map<string, ProfileBotLaunch>()
+
+  if (!existsSync(dbPath)) {
+    return {
+      byId,
+      byName,
+      warning: `未找到 Orca profile 数据库，无法读取 Bot 默认模型与推理等级（${dbPath}）`
+    }
+  }
+
+  try {
+    const { stdout } = await execFileAsync(
+      resolveSqliteBin(),
+      ['-readonly', dbPath, "SELECT payload FROM profile_state_documents WHERE domain = 'bots';"],
+      10000
+    )
+    const raw = stdout.trim()
+    if (!raw) {
+      return { byId, byName }
+    }
+    const list: unknown = JSON.parse(raw)
+    if (!Array.isArray(list)) {
+      return { byId, byName }
+    }
+    for (const item of list) {
+      if (!isRecord(item)) continue
+      const id = typeof item.id === 'string' ? item.id : undefined
+      const name = typeof item.name === 'string' ? item.name : undefined
+      const launch = isRecord(item.launch) ? item.launch : null
+      const options = launch && isRecord(launch.options) ? launch.options : null
+      const model = launch && typeof launch.model === 'string' ? launch.model.trim() : ''
+      const effort = options && typeof options.effort === 'string' ? options.effort.trim() : ''
+      const sidebarOrder = typeof item.sidebarOrder === 'number' ? item.sidebarOrder : 999
+      const entry: ProfileBotLaunch = { id, name, model, effort, sidebarOrder }
+      if (id) byId.set(id, entry)
+      if (name) byName.set(name, entry)
+    }
+    return { byId, byName }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return {
+      byId,
+      byName,
+      warning: `只读读取 profile-state.db 失败，已降级仅显示 Bot 引擎（${msg}）`
+    }
+  }
+}
+
+export function normalizeProviderToAgentId(provider: string): string {
+  const lower = provider.trim().toLowerCase()
+  if (lower === 'opencode-go' || lower === 'opencodego') return 'opencode'
+  if (lower === 'mistral-vibe' || lower === 'mistralvibe') return 'mistral-vibe'
+  return lower
+}
+
+export function formatPlanType(planType: unknown): string | null {
+  if (typeof planType !== 'string' || !planType.trim()) return null
+  const raw = planType.trim()
+  const known: Record<string, string> = {
+    prolite: 'Prolite',
+    pro: 'Pro',
+    plus: 'Plus',
+    max: 'Max',
+    team: 'Team',
+    enterprise: 'Enterprise',
+    free: 'Free'
+  }
+  const lower = raw.toLowerCase()
+  if (known[lower]) return known[lower]
+  return raw.charAt(0).toUpperCase() + raw.slice(1)
+}
+
+function buildWindowLabel(id: string, name: string | null, windowMinutes: number | null): {
+  label: string
+  shortLabel: string
+} {
+  if (id === 'gemini-weekly') return { label: 'Gemini 周额度', shortLabel: 'Gemini 周' }
+  if (id === 'gemini-5h') return { label: 'Gemini 5小时', shortLabel: 'Gemini 5h' }
+  if (id === '3p-weekly') return { label: 'Claude/GPT 周额度', shortLabel: '3P 周' }
+  if (id === '3p-5h') return { label: 'Claude/GPT 5小时', shortLabel: '3P 5h' }
+  if (id === 'weekly') return { label: '周额度', shortLabel: '周' }
+  if (id === 'monthly') return { label: '月额度', shortLabel: '月' }
+  if (id === 'session') {
+    const hours = windowMinutes && windowMinutes >= 60 ? Math.round(windowMinutes / 60) : null
+    return {
+      label: hours ? `${hours}小时会话` : '会话额度',
+      shortLabel: hours ? `${hours}h` : '会话'
+    }
+  }
+  const fallback = name || id
+  return { label: fallback, shortLabel: fallback.slice(0, 12) }
+}
+
+function parseUsageWindow(id: string, raw: unknown): UsageWindow | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.usedPercent !== 'number' || !Number.isFinite(raw.usedPercent)) return null
+  const usedPercent = Math.max(0, Math.min(100, Math.round(raw.usedPercent)))
+  const remainingPercent = Math.max(0, Math.min(100, 100 - usedPercent))
+  const windowMinutes =
+    typeof raw.windowMinutes === 'number' && Number.isFinite(raw.windowMinutes)
+      ? raw.windowMinutes
+      : null
+  const resetsAt =
+    typeof raw.resetsAt === 'number' && Number.isFinite(raw.resetsAt) ? raw.resetsAt : null
+  const resetDescription =
+    typeof raw.resetDescription === 'string' && raw.resetDescription.trim()
+      ? raw.resetDescription.trim()
+      : null
+  const rawName = typeof raw.name === 'string' ? raw.name : null
+  const { label, shortLabel } = buildWindowLabel(id, rawName, windowMinutes)
+
+  return {
+    id,
+    label,
+    shortLabel,
+    usedPercent,
+    remainingPercent,
+    windowMinutes,
+    resetsAt,
+    resetDescription
+  }
+}
+
+export function parseAccountListUsage(result: unknown): Record<string, EngineUsage> {
+  const usageByAgent: Record<string, EngineUsage> = {}
+  if (!isRecord(result) || !isRecord(result.rateLimits)) return usageByAgent
+
+  const rateLimits = result.rateLimits
+  for (const [key, entry] of Object.entries(rateLimits)) {
+    if (!isRecord(entry)) continue
+    const status = entry.status
+    if (status !== 'ok') continue
+
+    const provider = typeof entry.provider === 'string' && entry.provider.trim() ? entry.provider.trim() : key
+    const agentId = normalizeProviderToAgentId(provider)
+
+    const windows: UsageWindow[] = []
+    if (Array.isArray(entry.buckets) && entry.buckets.length > 0) {
+      for (const bucket of entry.buckets) {
+        if (!isRecord(bucket)) continue
+        const bucketId = typeof bucket.id === 'string' ? bucket.id : 'bucket'
+        const parsed = parseUsageWindow(bucketId, bucket)
+        if (parsed) windows.push(parsed)
+      }
+    }
+
+    if (windows.length === 0) {
+      const weekly = parseUsageWindow('weekly', entry.weekly)
+      const session = parseUsageWindow('session', entry.session)
+      const monthly = parseUsageWindow('monthly', entry.monthly)
+      if (weekly) windows.push(weekly)
+      if (session) windows.push(session)
+      if (monthly) windows.push(monthly)
+    }
+
+    if (windows.length === 0) continue
+
+    const primary =
+      windows.find((w) => w.id === 'gemini-weekly') ??
+      windows.find((w) => w.id === 'weekly') ??
+      windows.find((w) => w.id === 'session') ??
+      windows.find((w) => w.id === 'monthly') ??
+      windows[0] ??
+      null
+
+    let accountLabel: string | null = null
+    if (isRecord(entry.usageMetadata) && isRecord(entry.usageMetadata.account)) {
+      const email = entry.usageMetadata.account.email
+      if (typeof email === 'string' && email.trim()) accountLabel = email.trim()
+    }
+    if (!accountLabel && isRecord(result[agentId])) {
+      const agentInfo = result[agentId]
+      if (isRecord(agentInfo.currentAccount) && typeof agentInfo.currentAccount.email === 'string') {
+        accountLabel = agentInfo.currentAccount.email.trim() || null
+      } else if (isRecord(agentInfo.systemDefault) && typeof agentInfo.systemDefault.email === 'string') {
+        accountLabel = agentInfo.systemDefault.email.trim() || null
+      }
+    }
+
+    usageByAgent[agentId] = {
+      agentId,
+      provider,
+      status: 'ok',
+      planType: formatPlanType(entry.planType),
+      accountLabel,
+      primary,
+      windows,
+      updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : Date.now(),
+      error: typeof entry.error === 'string' ? entry.error : null
+    }
+  }
+
+  return usageByAgent
+}
+
+function normalizeModelCatalog(rawModels: unknown): ModelCatalogEntry[] {
+  if (!Array.isArray(rawModels)) return []
+  const models: ModelCatalogEntry[] = []
+  for (const item of rawModels) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue
+    const efforts: EffortOption[] = []
+    if (Array.isArray(item.efforts)) {
+      for (const eff of item.efforts) {
+        if (typeof eff === 'string' && eff.trim()) {
+          efforts.push({ value: eff.trim(), label: eff.trim() })
+        } else if (isRecord(eff) && typeof eff.value === 'string' && eff.value.trim()) {
+          efforts.push({
+            value: eff.value.trim(),
+            label: typeof eff.label === 'string' && eff.label.trim() ? eff.label.trim() : eff.value.trim(),
+            description: typeof eff.description === 'string' ? eff.description : undefined
+          })
+        }
+      }
+    }
+    models.push({
+      id: item.id.trim(),
+      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : item.id.trim(),
+      description: typeof item.description === 'string' ? item.description : undefined,
+      isDefault: Boolean(item.isDefault),
+      efforts,
+      defaultEffort: typeof item.defaultEffort === 'string' ? item.defaultEffort.trim() : undefined
+    })
+  }
+  return models
+}
+
+function sortEngines(engines: EngineCatalogEntry[]): EngineCatalogEntry[] {
+  const priority: Record<string, number> = {
+    antigravity: 0,
+    codex: 1,
+    claude: 2,
+    pi: 3
+  }
+  return [...engines].sort((a, b) => {
+    const pa = priority[a.id] ?? (a.isDefault ? 4 : 50)
+    const pb = priority[b.id] ?? (b.isDefault ? 4 : 50)
+    if (pa !== pb) return pa - pb
+    return a.name.localeCompare(b.name)
+  })
+}
+
+export function buildBotSetArgs(
+  botName: string,
+  target: BotConfig,
+  previous?: BotConfig
+): string[] {
+  const args = ['bot', 'set', '--bot', botName, '--agent', target.agent]
+  if (target.model) {
+    args.push('--model', target.model)
+  } else {
+    args.push('--model', 'default')
+  }
+  if (target.effort) {
+    args.push('--effort', target.effort)
+  } else if (
+    previous &&
+    previous.effort &&
+    previous.agent === target.agent &&
+    previous.model === target.model
+  ) {
+    args.push('--effort', 'default')
+  }
+  args.push('--json')
+  return args
+}
+
+export function createOrcaBackend(): OrcaBackend {
+  return {
+    async listBots() {
+      const warnings: string[] = []
+      const [cliResult, dbLaunches] = await Promise.all([
+        runOrcaJson(['bot', 'list', '--json'], 15000),
+        readProfileBotLaunchesFromDb()
+      ])
+      if (dbLaunches.warning) warnings.push(dbLaunches.warning)
+
+      const rawBots = isRecord(cliResult) && Array.isArray(cliResult.bots) ? cliResult.bots : []
+      const bots: BotInfo[] = []
+      for (const raw of rawBots) {
+        if (!isRecord(raw) || typeof raw.name !== 'string') continue
+        const id = typeof raw.id === 'string' ? raw.id : raw.name
+        const name = raw.name
+        const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
+        const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
+        const chats = isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
+
+        bots.push({
+          id,
+          name,
+          tag: KNOWN_BOT_TAGS[name] ?? '',
+          paused: Boolean(raw.paused),
+          specialty: typeof raw.specialty === 'string' ? raw.specialty : '',
+          chatsCount: chats,
+          sidebarOrder: launch ? launch.sidebarOrder : 999,
+          current: {
+            agent,
+            model: launch?.model ?? '',
+            effort: launch?.effort ?? ''
+          }
+        })
+      }
+
+      return { bots: sortBots(bots), warnings }
+    },
+
+    async listCatalog() {
+      const warnings: string[] = []
+      const installedRes = await runOrcaJson(['agent', 'installed', '--json'], 15000)
+      const rawAgents =
+        isRecord(installedRes) && Array.isArray(installedRes.agents) ? installedRes.agents : []
+
+      const installedAgents = rawAgents
+        .filter((a): a is Record<string, unknown> => isRecord(a) && typeof a.id === 'string')
+        .map((a) => ({
+          id: (a.id as string).trim(),
+          name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : (a.id as string).trim(),
+          isDefault: Boolean(a.default)
+        }))
+
+      const settled = await Promise.allSettled(
+        installedAgents.map(async (agent) => {
+          const modelsRes = await runOrcaJson(
+            ['agent', 'models', '--agent', agent.id, '--json'],
+            25000
+          )
+          const rawModels = isRecord(modelsRes) ? modelsRes.models : []
+          return {
+            id: agent.id,
+            name: agent.name,
+            isDefault: agent.isDefault,
+            models: normalizeModelCatalog(rawModels)
+          } satisfies EngineCatalogEntry
+        })
+      )
+
+      const engines: EngineCatalogEntry[] = []
+      settled.forEach((outcome, index) => {
+        const agent = installedAgents[index]
+        if (!agent) return
+        if (outcome.status === 'fulfilled') {
+          engines.push(outcome.value)
+        } else {
+          const msg =
+            outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
+          warnings.push(`加载 ${agent.name} 模型目录失败：${msg}`)
+          engines.push({
+            id: agent.id,
+            name: agent.name,
+            isDefault: agent.isDefault,
+            models: [],
+            error: msg
+          })
+        }
+      })
+
+      return { engines: sortEngines(engines), warnings }
+    },
+
+    async listUsage() {
+      try {
+        const res = await runOrcaJson(['account', 'list', '--json'], 15000)
+        return { usage: parseAccountListUsage(res), warnings: [] }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        return {
+          usage: {},
+          warnings: [`读取引擎用量失败（已自动隐藏用量条）：${msg}`]
+        }
+      }
+    },
+
+    async setBotConfig(botName, target, previous) {
+      const args = buildBotSetArgs(botName, target, previous)
+      await runOrcaJson(args, 20000)
+    },
+
+    async openPanel(panelId) {
+      let pluginKey = 'local.bot-model-switcher'
+      try {
+        const res = await runOrcaJson(['plugin', 'list', '--json'], 10000)
+        const plugins = isRecord(res) && Array.isArray(res.plugins) ? res.plugins : []
+        const found = plugins.find(
+          (p) =>
+            isRecord(p) &&
+            typeof p.pluginKey === 'string' &&
+            (p.pluginKey === 'local.bot-model-switcher' || p.pluginKey.endsWith('.bot-model-switcher'))
+        )
+        if (isRecord(found) && typeof found.pluginKey === 'string') {
+          pluginKey = found.pluginKey
+        }
+      } catch {
+        // Fallback to local.bot-model-switcher
+      }
+      await runOrcaJson(['plugin', 'open', pluginKey, '--panel', panelId, '--json'], 10000)
+    }
+  }
+}

@@ -1,1 +1,37 @@
-# Orca Bot Model Switcher
+# Bot 模型切换器（`bot-model-switcher`）
+
+用于集中管理本机所有 Orca Bot 的引擎、默认模型与推理等级的 Orca 原生插件。
+
+## 核心功能
+
+- **一屏紧凑高密度面板（`ui: "html"`）**：
+  - 顶栏实时展示当前线上生效方案与待切换变更数，右侧固定「还原 / 切换 · N 项 / 刷新」操作组。
+  - **方案预选与执行分离**：点击方案胶囊（内置「Gemini 标准」「Codex 标准」及自定义混搭方案）先载入预览，确认后再一键执行切换。
+  - **实时引擎用量与重置倒计时**：直接读取 `orca account list --json` 的真实 `rateLimits` 数据，在方案条右侧及模型选择 Popover 内展示各引擎已用/剩余百分比与重置倒计时（无数据引擎自动隐藏或提示「暂无用量数据」）。
+  - **智能复用工具条**：未勾选时支持按动态引擎与变更状态筛选、快捷按引擎勾选和关键词搜索；勾选 ≥1 个 Bot 时原地切换为浅翠绿批量赋值条，一键批量赋模型。
+  - **Orca 原生同款三合一选择器**：支持跨引擎搜索、动态同步最新引擎/模型目录、底部绿色胶囊推理等级滑块以及底部行自动向上翻转防裁切。
+  - **自定义方案持久化**：支持「+ 存为方案」、覆盖更新及删除自定义方案（两套内置标准方案受保护），数据保存在插件自身 `storage:own` 中。
+- **状态栏快捷入口**：显示当前生效方案或混搭引擎分布，点击打开侧栏面板。
+- **命令面板命令**：
+  - 打开 Bot 模型切换器面板
+  - 一键切换全部 Bot 为 Gemini 标准
+  - 一键切换全部 Bot 为 Codex 标准
+
+## 数据来源与读写边界
+
+- **Bot 列表与引擎**：`orca bot list --json`
+- **Bot 默认模型与推理等级**：只读查询活跃 Profile 的 `profile-state.db`（`profile_state_documents` 表 `domain = 'bots'`），**绝不直写数据库**
+- **动态引擎与模型目录**：`orca agent installed --json` + `orca agent models --agent <id> --json`
+- **实时用量与重置时间**：`orca account list --json`（`result.rateLimits`）
+- **配置写入**：全部统一通过受控 CLI `orca bot set --bot <name> --agent <agent> --model <model> --effort <effort> --json` 执行
+
+## 开发与校验
+
+```bash
+orca plugin types . --json
+npx -p typescript tsc -p .
+orca plugin validate . --json
+orca plugin test . --json
+orca plugin check . --json
+orca plugin inspect . --json
+```

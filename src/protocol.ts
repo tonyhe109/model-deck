@@ -1,0 +1,147 @@
+// Shared types and panel <-> worker RPC contract for bot-model-switcher.
+
+export type BotConfig = {
+  agent: string
+  model: string
+  effort: string
+}
+
+export type BotInfo = {
+  id: string
+  name: string
+  tag: string
+  paused: boolean
+  specialty: string
+  chatsCount: number
+  sidebarOrder: number
+  current: BotConfig
+}
+
+export type EffortOption = {
+  value: string
+  label: string
+  description?: string
+}
+
+export type ModelCatalogEntry = {
+  id: string
+  label: string
+  description?: string
+  isDefault: boolean
+  efforts: EffortOption[]
+  defaultEffort?: string
+}
+
+export type EngineCatalogEntry = {
+  id: string
+  name: string
+  isDefault: boolean
+  models: ModelCatalogEntry[]
+  error?: string
+}
+
+export type UsageWindow = {
+  id: string
+  label: string
+  shortLabel: string
+  usedPercent: number
+  remainingPercent: number
+  windowMinutes: number | null
+  resetsAt: number | null
+  resetDescription: string | null
+}
+
+export type EngineUsage = {
+  agentId: string
+  provider: string
+  status: 'ok' | 'unavailable'
+  planType: string | null
+  accountLabel: string | null
+  primary: UsageWindow | null
+  windows: UsageWindow[]
+  updatedAt: number
+  error: string | null
+}
+
+export type Preset = {
+  id: string
+  name: string
+  builtin: boolean
+  entries: Record<string, BotConfig>
+}
+
+export type SwitchItemResult = {
+  botName: string
+  ok: boolean
+  previous: BotConfig
+  target: BotConfig
+  skipped?: boolean
+  error?: string
+}
+
+export type SwitchSummary = {
+  total: number
+  succeeded: number
+  failed: number
+  skipped: number
+  results: SwitchItemResult[]
+  presetName?: string
+}
+
+export type SwitcherState = {
+  bots: BotInfo[]
+  engines: EngineCatalogEntry[]
+  usage: Record<string, EngineUsage>
+  presets: Preset[]
+  warnings: string[]
+  refreshedAt: number
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    'switcher.getState': {
+      input: { refreshCatalog?: boolean } | undefined
+      output: SwitcherState
+    }
+    'switcher.refreshCatalog': {
+      output: {
+        engines: EngineCatalogEntry[]
+        usage: Record<string, EngineUsage>
+        warnings: string[]
+        refreshedAt: number
+      }
+    }
+    'switcher.applyChanges': {
+      input: {
+        changes: Record<string, BotConfig>
+        presetName?: string
+      }
+      output: {
+        summary: SwitchSummary
+        state: SwitcherState
+      }
+    }
+    'switcher.savePreset': {
+      input: {
+        name: string
+        entries: Record<string, BotConfig>
+        overwrite?: boolean
+      }
+      output: {
+        preset: Preset
+        presets: Preset[]
+      }
+    }
+    'switcher.deletePreset': {
+      input: { id: string }
+      output: { presets: Preset[] }
+    }
+    'switcher.restoreBuiltins': {
+      output: { presets: Preset[] }
+    }
+  }
+
+  interface PluginPanelEvents {
+    'switcher.stateChanged': SwitcherState
+  }
+}

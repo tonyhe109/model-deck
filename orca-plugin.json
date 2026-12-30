@@ -1,0 +1,56 @@
+{
+  "manifestVersion": 2,
+  "id": "bot-model-switcher",
+  "name": "Bot 模型切换器",
+  "version": "0.1.0",
+  "description": "集中管理本机所有 Orca Bot 的引擎、默认模型与推理等级，支持实时用量查看、方案预览、批量赋值与一键切换。",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "switcher",
+        "title": "Bot 模型切换器",
+        "icon": "bot",
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "bot-model-status",
+        "text": "Bots",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "Bot 模型切换器：点击打开面板",
+        "command": "openPanel"
+      }
+    ],
+    "commands": [
+      {
+        "id": "openPanel",
+        "title": "打开 Bot 模型切换器面板"
+      },
+      {
+        "id": "switchGeminiStandard",
+        "title": "一键切换全部 Bot 为 Gemini 标准"
+      },
+      {
+        "id": "switchCodexStandard",
+        "title": "一键切换全部 Bot 为 Codex 标准"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}
