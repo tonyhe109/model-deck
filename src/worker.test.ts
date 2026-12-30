@@ -1,8 +1,14 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import {
   buildBotSetArgs,
+  loadBotAvatar,
   normalizeModelCatalog,
   parseAccountListUsage,
+  parseSoulMarkdown,
+  readBotSoul,
   resolveOrcaAppDataDir,
   resolveOrcaBin,
   type OrcaBackend
@@ -50,6 +56,13 @@ function createSampleBots(overrides?: Partial<Record<string, BotConfig>>): BotIn
     tag: KNOWN_BOT_TAGS[name] ?? '',
     paused: false,
     specialty: `${name} specialty`,
+    folder: `folder-${idx + 1}`,
+    avatarDataUrl: null,
+    avatarEmoji: null,
+    soulTitle: `${name} SOUL`,
+    soulSummary: `${name} specialty`,
+    soulSource: 'soul_md',
+    homeChatId: `home-chat-${idx + 1}`,
     chatsCount: 3,
     sidebarOrder: idx,
     current: overrides?.[name] ? { ...overrides[name]! } : { ...cfg }
@@ -213,6 +226,7 @@ function createFakeBackend(options?: {
   const bots = options?.bots ?? createSampleBots()
   const setCalls: Array<{ botName: string; target: BotConfig; previous?: BotConfig }> = []
   const openedPanels: string[] = []
+  const openedBotHomes: Array<{ botName: string; homeChatId?: string | null }> = []
   let catalogCalls = 0
 
   const backend: OrcaBackend = {
@@ -244,12 +258,16 @@ function createFakeBackend(options?: {
       if (!found) throw new Error(`Bot not found: ${botName}`)
       found.current = { ...target }
     },
+    async openBotHome(botName, homeChatId) {
+      openedBotHomes.push({ botName, homeChatId })
+      return { opened: true, mode: homeChatId ? 'home_chat' : 'new_window' }
+    },
     async openPanel(panelId) {
       openedPanels.push(panelId)
     }
   }
 
-  return { backend, bots, setCalls, openedPanels, getCatalogCalls: () => catalogCalls }
+  return { backend, bots, setCalls, openedPanels, openedBotHomes, getCatalogCalls: () => catalogCalls }
 }
 
 test('built-in Gemini and Codex presets match all 9 bots accurately', () => {
@@ -495,6 +513,13 @@ test('commands switch presets, skip unlisted bots, notify user, and open panel',
       tag: '',
       paused: false,
       specialty: 'new bot',
+      folder: null,
+      avatarDataUrl: null,
+      avatarEmoji: null,
+      soulTitle: null,
+      soulSummary: 'new bot',
+      soulSource: 'specialty' as const,
+      homeChatId: null,
       chatsCount: 0,
       sidebarOrder: 99,
       current: { agent: 'pi', model: 'google/gemini-2.5-flash', effort: 'medium' }
@@ -689,4 +714,110 @@ test('resolveOrcaBin and resolveOrcaAppDataDir respect Orca runtime env vars', (
     if (prevUserData === undefined) delete process.env.ORCA_USER_DATA_PATH
     else process.env.ORCA_USER_DATA_PATH = prevUserData
   }
+})
+
+test('parseSoulMarkdown and readBotSoul extract SOUL.md cleanly with specialty fallback and path safety', () => {
+  const parsed = parseSoulMarkdown(
+    '# csos-lead · 产研总控\n\n我统筹 **CSOS** 项目。\n\n## 我做什么\n- 拆解交付物并核对证据\n- 守住范围与质量红线\n',
+    'fallback specialty'
+  )
+  assert.equal(parsed.source, 'soul_md')
+  assert.equal(parsed.title, 'csos-lead · 产研总控')
+  assert.match(parsed.summary, /我统筹 CSOS 项目/)
+  assert.match(parsed.summary, /• 拆解交付物并核对证据/)
+
+  const fallback = parseSoulMarkdown('', '只做 **精准** 回退')
+  assert.equal(fallback.source, 'specialty')
+  assert.equal(fallback.title, null)
+  assert.equal(fallback.summary, '只做 精准 回退')
+
+  const tempRoot = mkdtempSync(join(tmpdir(), 'orca-soul-test-'))
+  try {
+    mkdirSync(join(tempRoot, 'demo-bot'), { recursive: true })
+    writeFileSync(join(tempRoot, 'demo-bot', 'SOUL.md'), '# Demo Bot\n\n负责验证 SOUL 读取。')
+
+    const fromDisk = readBotSoul('demo-bot', 'unused', tempRoot)
+    assert.equal(fromDisk.source, 'soul_md')
+    assert.equal(fromDisk.title, 'Demo Bot')
+    assert.match(fromDisk.summary, /负责验证 SOUL 读取/)
+
+    // Path traversal folder must be rejected and safely fall back
+    const unsafe = readBotSoul('../etc', 'safe fallback', tempRoot)
+    assert.equal(unsafe.source, 'specialty')
+    assert.equal(unsafe.summary, 'safe fallback')
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('loadBotAvatar encodes upload PNG, bundled mascot, emoji, and cleanly falls back when missing', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'orca-avatar-test-'))
+  const botsDir = join(tempRoot, 'bots')
+  const mascotDir = join(tempRoot, 'mascots')
+  // Valid 1x1 transparent PNG
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64'
+  )
+  try {
+    mkdirSync(join(botsDir, 'alpha'), { recursive: true })
+    mkdirSync(mascotDir, { recursive: true })
+    writeFileSync(join(botsDir, 'alpha', 'avatar.png'), tinyPng)
+    writeFileSync(join(mascotDir, 'E1-abc123.webp'), Buffer.from('RIFFxxxxWEBP', 'utf8'))
+    writeFileSync(join(mascotDir, 'E1-rim-skip.webp'), Buffer.from('RIFFrim', 'utf8'))
+
+    const uploaded = await loadBotAvatar('alpha', 'upload:deadbeef', { botsDir, mascotAssetsDir: mascotDir })
+    assert.equal(uploaded.emoji, null)
+    assert.ok(uploaded.dataUrl?.startsWith('data:image/png;base64,'), 'upload avatar must be PNG data URI')
+
+    const mascot = await loadBotAvatar('ops', 'mascot:E1', { botsDir, mascotAssetsDir: mascotDir })
+    assert.equal(mascot.emoji, null)
+    assert.ok(mascot.dataUrl?.startsWith('data:image/webp;base64,'), 'mascot avatar must load non-rim webp')
+
+    const emoji = await loadBotAvatar('ops', '🦊', { botsDir, mascotAssetsDir: mascotDir })
+    assert.equal(emoji.dataUrl, null)
+    assert.equal(emoji.emoji, '🦊')
+
+    const missing = await loadBotAvatar('missing-bot', 'upload:none', { botsDir, mascotAssetsDir: mascotDir })
+    assert.deepEqual(missing, { dataUrl: null, emoji: null })
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('switcher.openBotHome routes bot home jump requests and validates params', async () => {
+  const fake = createFakeBackend()
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, fake.backend) },
+    { host }
+  )
+
+  const res = await worker.request('switcher.openBotHome', {
+    botName: 'team - ops',
+    homeChatId: 'home-chat-9'
+  })
+  assertStrictJsonValue(res, 'openBotHome')
+  assert.deepEqual(res, { opened: true, mode: 'home_chat', botName: 'team - ops' })
+  assert.deepEqual(fake.openedBotHomes, [{ botName: 'team - ops', homeChatId: 'home-chat-9' }])
+
+  await assert.rejects(
+    () => worker.request('switcher.openBotHome', { botName: '   ' }),
+    (err: unknown) => (err as { code?: string })?.code === 'invalid_params'
+  )
+
+  assert.equal(worker.refusals.length, 0)
+  await worker.deactivate()
+})
+
+test('panel HTML renders full model names, semantic effort meters, avatars, SOUL hover, and home jump', () => {
+  const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
+  assert.match(html, /class="live-model-name"/)
+  assert.match(html, /class="effort-meter lv-/)
+  assert.match(html, /class="bot-avatar-wrap"/)
+  assert.match(html, /class="bot-status-dot/)
+  assert.match(html, /function showSoulTooltip\(/)
+  assert.match(html, /switcher\.openBotHome/)
+  assert.equal(/class="signal-bars"/.test(html), false)
+  assert.equal(/class="model-code /.test(html), false)
 })

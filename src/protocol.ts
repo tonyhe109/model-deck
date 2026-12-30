@@ -6,12 +6,21 @@ export type BotConfig = {
   effort: string
 }
 
+export type BotSoulSource = 'soul_md' | 'specialty' | 'none'
+
 export type BotInfo = {
   id: string
   name: string
   tag: string
   paused: boolean
   specialty: string
+  folder: string | null
+  avatarDataUrl: string | null
+  avatarEmoji: string | null
+  soulTitle: string | null
+  soulSummary: string
+  soulSource: BotSoulSource
+  homeChatId: string | null
   chatsCount: number
   sidebarOrder: number
   current: BotConfig
@@ -138,6 +147,10 @@ declare module 'orca' {
     }
     'switcher.restoreBuiltins': {
       output: { presets: Preset[] }
+    }
+    'switcher.openBotHome': {
+      input: { botName: string; homeChatId?: string | null }
+      output: { opened: boolean; mode: 'home_chat' | 'new_window'; botName: string }
     }
   }
 

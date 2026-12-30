@@ -386,6 +386,22 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     return toStrictJson({ presets: restored })
   })
 
+  orca.panels.handle('switcher.openBotHome', async (input) => {
+    const botName = typeof input?.botName === 'string' ? input.botName.trim() : ''
+    if (!botName) {
+      throw makeCodedError('invalid_params', '缺少 Bot 名称')
+    }
+    const homeChatId = typeof input?.homeChatId === 'string' && input.homeChatId.trim()
+      ? input.homeChatId.trim()
+      : null
+    const res = await backend.openBotHome(botName, homeChatId)
+    return toStrictJson({
+      opened: Boolean(res.opened),
+      mode: res.mode,
+      botName
+    })
+  })
+
   // Command palette commands
   orca.commands.register('openPanel', async () => {
     try {

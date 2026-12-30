@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { KNOWN_BOT_TAGS, sortBots } from './presets.ts'
 import type {
   BotConfig,
   BotInfo,
+  BotSoulSource,
   EffortOption,
   EngineCatalogEntry,
   EngineUsage,
@@ -16,6 +17,9 @@ import type {
 export type ProfileBotLaunch = {
   id?: string
   name?: string
+  folder?: string
+  avatar?: string
+  chatSessionId?: string
   model: string
   effort: string
   sidebarOrder: number
@@ -26,6 +30,7 @@ export interface OrcaBackend {
   listCatalog(): Promise<{ engines: EngineCatalogEntry[]; warnings: string[] }>
   listUsage(): Promise<{ usage: Record<string, EngineUsage>; warnings: string[] }>
   setBotConfig(botName: string, target: BotConfig, previous?: BotConfig): Promise<void>
+  openBotHome(botName: string, homeChatId?: string | null): Promise<{ opened: boolean; mode: 'home_chat' | 'new_window' }>
   openPanel(panelId: string): Promise<void>
 }
 
@@ -104,6 +109,278 @@ export function resolveOrcaAppDataDir(): string {
   }
   const xdg = process.env.XDG_CONFIG_HOME || join(home, '.config')
   return join(xdg, 'orca')
+}
+
+export function resolveOrcaBotsDir(): string {
+  const custom = process.env.ORCA_BOTS_DIR?.trim()
+  if (custom) return custom
+  return join(homedir(), '.orca', 'bots')
+}
+
+export function resolveOrcaMascotAssetsDir(): string | null {
+  const custom = process.env.ORCA_MASCOT_ASSETS_DIR?.trim()
+  if (custom && existsSync(custom)) return custom
+
+  const candidates: string[] = []
+  const orcaBin = resolveOrcaBin()
+  if (orcaBin.includes('/Contents/Resources/bin/')) {
+    const resourcesDir = dirname(dirname(orcaBin))
+    candidates.push(join(resourcesDir, 'app.asar.unpacked', 'out', 'renderer', 'assets'))
+  }
+  if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Orca.app/Contents/Resources/app.asar.unpacked/out/renderer/assets',
+      join(homedir(), 'Applications', 'Orca.app', 'Contents', 'Resources', 'app.asar.unpacked', 'out', 'renderer', 'assets')
+    )
+  }
+  for (const dir of candidates) {
+    if (existsSync(dir)) return dir
+  }
+  return null
+}
+
+function isSafeFolderName(folder: string | null | undefined): folder is string {
+  if (!folder) return false
+  const trimmed = folder.trim()
+  if (!trimmed || trimmed === '.' || trimmed === '..') return false
+  return !/[\\/]/.test(trimmed) && !trimmed.includes('..')
+}
+
+function cleanMarkdownInline(line: string): string {
+  return line
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function parseSoulMarkdown(
+  markdown: string | null | undefined,
+  fallbackSpecialty?: string
+): { title: string | null; summary: string; source: BotSoulSource } {
+  const raw = typeof markdown === 'string' ? markdown.replace(/\r\n/g, '\n').trim() : ''
+  if (raw) {
+    const lines = raw.split('\n')
+    let title: string | null = null
+    const bodyLines: string[] = []
+    let seenHeadingCount = 0
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim()
+      if (!trimmed) continue
+      if (trimmed.startsWith('# ')) {
+        if (!title) {
+          title = cleanMarkdownInline(trimmed.slice(2))
+        }
+        continue
+      }
+      if (/^#{2,6}\s+/.test(trimmed)) {
+        seenHeadingCount += 1
+        if (seenHeadingCount > 2 && bodyLines.length >= 4) break
+        const headingText = cleanMarkdownInline(trimmed.replace(/^#{2,6}\s+/, ''))
+        if (headingText && bodyLines.length > 0) {
+          bodyLines.push(`【${headingText}】`)
+        }
+        continue
+      }
+      const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/)
+      if (bulletMatch && bulletMatch[1]) {
+        const cleaned = cleanMarkdownInline(bulletMatch[1])
+        if (cleaned) bodyLines.push(`• ${cleaned}`)
+      } else {
+        const cleaned = cleanMarkdownInline(trimmed)
+        if (cleaned) bodyLines.push(cleaned)
+      }
+      if (bodyLines.length >= 6) break
+    }
+
+    const joined = bodyLines.join('\n').trim()
+    const maxChars = 420
+    const summary =
+      joined.length > maxChars ? `${joined.slice(0, maxChars - 1).trimEnd()}…` : joined
+    if (summary || title) {
+      return {
+        title,
+        summary: summary || title || '',
+        source: 'soul_md'
+      }
+    }
+  }
+
+  const spec = typeof fallbackSpecialty === 'string' ? cleanMarkdownInline(fallbackSpecialty) : ''
+  if (spec) {
+    return {
+      title: null,
+      summary: spec.length > 320 ? `${spec.slice(0, 319).trimEnd()}…` : spec,
+      source: 'specialty'
+    }
+  }
+
+  return {
+    title: null,
+    summary: '',
+    source: 'none'
+  }
+}
+
+export function readBotSoul(
+  folder: string | null | undefined,
+  fallbackSpecialty?: string,
+  botsDir: string = resolveOrcaBotsDir()
+): { title: string | null; summary: string; source: BotSoulSource } {
+  if (isSafeFolderName(folder)) {
+    const soulPath = join(botsDir, folder, 'SOUL.md')
+    try {
+      if (existsSync(soulPath)) {
+        const content = readFileSync(soulPath, 'utf8')
+        return parseSoulMarkdown(content, fallbackSpecialty)
+      }
+    } catch {
+      // Fallback to specialty when SOUL.md cannot be read.
+    }
+  }
+  return parseSoulMarkdown(null, fallbackSpecialty)
+}
+
+type AvatarCacheEntry = {
+  mtimeMs: number
+  dataUrl: string | null
+  emoji: string | null
+}
+
+const avatarCache = new Map<string, AvatarCacheEntry>()
+let cachedMascotFiles: { dir: string; files: string[] } | null = null
+
+const MAX_RAW_AVATAR_BYTES = 2 * 1024 * 1024
+const MAX_INLINE_FALLBACK_BYTES = 512 * 1024
+
+function listMascotAssets(assetsDir: string): string[] {
+  if (cachedMascotFiles && cachedMascotFiles.dir === assetsDir) {
+    return cachedMascotFiles.files
+  }
+  try {
+    const files = readdirSync(assetsDir)
+    cachedMascotFiles = { dir: assetsDir, files }
+    return files
+  } catch {
+    return []
+  }
+}
+
+async function encodeAvatarPngResized(filePath: string): Promise<string | null> {
+  const stats = statSync(filePath)
+  if (!stats.isFile() || stats.size <= 0 || stats.size > MAX_RAW_AVATAR_BYTES) {
+    return null
+  }
+
+  if (process.platform === 'darwin' && existsSync('/usr/bin/sips')) {
+    const tmpOut = join(
+      tmpdir(),
+      `orca-bot-avatar-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`
+    )
+    try {
+      await execFileAsync('/usr/bin/sips', ['-Z', '64', '-s', 'format', 'png', filePath, '--out', tmpOut], 5000)
+      if (existsSync(tmpOut)) {
+        const resized = readFileSync(tmpOut)
+        if (resized.byteLength > 0 && resized.byteLength <= 128 * 1024) {
+          return `data:image/png;base64,${resized.toString('base64')}`
+        }
+      }
+    } catch {
+      // Fallback to raw PNG when sips is unavailable or fails.
+    } finally {
+      try {
+        if (existsSync(tmpOut)) unlinkSync(tmpOut)
+      } catch {
+        // Ignore temp cleanup failure.
+      }
+    }
+  }
+
+  if (stats.size <= MAX_INLINE_FALLBACK_BYTES) {
+    const raw = readFileSync(filePath)
+    return `data:image/png;base64,${raw.toString('base64')}`
+  }
+  return null
+}
+
+function loadMascotDataUrl(mascotId: string, assetsDir: string | null): string | null {
+  if (!assetsDir || !/^[A-Z][0-9]$/.test(mascotId)) return null
+  const files = listMascotAssets(assetsDir)
+  const prefix = `${mascotId}-`
+  const webp = files.find(
+    (f) => f.startsWith(prefix) && !f.startsWith(`${prefix}rim-`) && !f.startsWith(`${prefix}cut-`) && f.endsWith('.webp')
+  )
+  const svg = files.find((f) => f.startsWith(prefix) && f.endsWith('.svg'))
+  const chosen = webp ?? svg
+  if (!chosen) return null
+
+  const fullPath = resolve(assetsDir, chosen)
+  try {
+    const stats = statSync(fullPath)
+    if (!stats.isFile() || stats.size <= 0 || stats.size > 256 * 1024) return null
+    const buf = readFileSync(fullPath)
+    const mime = chosen.endsWith('.webp') ? 'image/webp' : 'image/svg+xml'
+    return `data:${mime};base64,${buf.toString('base64')}`
+  } catch {
+    return null
+  }
+}
+
+export async function loadBotAvatar(
+  folder: string | null | undefined,
+  avatarSpec: string | null | undefined,
+  options?: {
+    botsDir?: string
+    mascotAssetsDir?: string | null
+  }
+): Promise<{ dataUrl: string | null; emoji: string | null }> {
+  const botsDir = options?.botsDir ?? resolveOrcaBotsDir()
+  const mascotAssetsDir =
+    options?.mascotAssetsDir !== undefined ? options.mascotAssetsDir : resolveOrcaMascotAssetsDir()
+  const spec = typeof avatarSpec === 'string' ? avatarSpec.trim() : ''
+
+  // 1. Uploaded avatar file inside ~/.orca/bots/<folder>/avatar.png
+  if (isSafeFolderName(folder) && (spec.startsWith('upload:') || !spec)) {
+    const avatarPath = join(botsDir, folder, 'avatar.png')
+    if (existsSync(avatarPath)) {
+      try {
+        const mtimeMs = statSync(avatarPath).mtimeMs
+        const cacheKey = `upload:${avatarPath}:${spec}`
+        const cached = avatarCache.get(cacheKey)
+        if (cached && cached.mtimeMs === mtimeMs) {
+          return { dataUrl: cached.dataUrl, emoji: cached.emoji }
+        }
+        const dataUrl = await encodeAvatarPngResized(avatarPath)
+        avatarCache.set(cacheKey, { mtimeMs, dataUrl, emoji: null })
+        if (dataUrl) return { dataUrl, emoji: null }
+      } catch {
+        // Fall through to mascot/fallback.
+      }
+    }
+  }
+
+  // 2. Built-in Orca mascot (e.g. mascot:E1)
+  if (spec.startsWith('mascot:')) {
+    const mascotId = spec.slice('mascot:'.length).trim()
+    const cacheKey = `mascot:${mascotAssetsDir ?? ''}:${mascotId}`
+    const cached = avatarCache.get(cacheKey)
+    if (cached) {
+      return { dataUrl: cached.dataUrl, emoji: cached.emoji }
+    }
+    const dataUrl = loadMascotDataUrl(mascotId, mascotAssetsDir)
+    avatarCache.set(cacheKey, { mtimeMs: 0, dataUrl, emoji: null })
+    if (dataUrl) return { dataUrl, emoji: null }
+  }
+
+  // 3. Emoji avatar (anything else short and non-protocol)
+  if (spec && !spec.startsWith('upload:') && !spec.startsWith('mascot:') && spec.length <= 8) {
+    return { dataUrl: null, emoji: spec }
+  }
+
+  return { dataUrl: null, emoji: null }
 }
 
 export function resolveActiveProfileDbPath(): string {
@@ -207,6 +484,12 @@ export async function readProfileBotLaunchesFromDb(
       if (!isRecord(item)) continue
       const id = typeof item.id === 'string' ? item.id : undefined
       const name = typeof item.name === 'string' ? item.name : undefined
+      const folder = typeof item.folder === 'string' && item.folder.trim() ? item.folder.trim() : undefined
+      const avatar = typeof item.avatar === 'string' && item.avatar.trim() ? item.avatar.trim() : undefined
+      const chatSessionId =
+        typeof item.chatSessionId === 'string' && item.chatSessionId.trim()
+          ? item.chatSessionId.trim()
+          : undefined
       const launch = isRecord(item.launch) ? item.launch : null
       const options = launch && isRecord(launch.options) ? launch.options : null
       const model = launch && typeof launch.model === 'string' ? launch.model.trim() : ''
@@ -215,7 +498,16 @@ export async function readProfileBotLaunchesFromDb(
         typeof item.sidebarOrder === 'number' && Number.isFinite(item.sidebarOrder)
           ? item.sidebarOrder
           : 999
-      const entry: ProfileBotLaunch = { id, name, model, effort, sidebarOrder }
+      const entry: ProfileBotLaunch = {
+        id,
+        name,
+        folder,
+        avatar,
+        chatSessionId,
+        model,
+        effort,
+        sidebarOrder
+      }
       if (id) byId.set(id, entry)
       if (name) byName.set(name, entry)
     }
@@ -470,30 +762,46 @@ export function createOrcaBackend(): OrcaBackend {
       if (dbLaunches.warning) warnings.push(dbLaunches.warning)
 
       const rawBots = isRecord(cliResult) && Array.isArray(cliResult.bots) ? cliResult.bots : []
-      const bots: BotInfo[] = []
-      for (const raw of rawBots) {
-        if (!isRecord(raw) || typeof raw.name !== 'string') continue
-        const id = typeof raw.id === 'string' ? raw.id : raw.name
-        const name = raw.name
-        const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
-        const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
-        const chats = isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
+      const botEntries = rawBots.filter(
+        (raw): raw is Record<string, unknown> => isRecord(raw) && typeof raw.name === 'string'
+      )
 
-        bots.push({
-          id,
-          name,
-          tag: KNOWN_BOT_TAGS[name] ?? '',
-          paused: Boolean(raw.paused),
-          specialty: typeof raw.specialty === 'string' ? raw.specialty : '',
-          chatsCount: chats,
-          sidebarOrder: launch ? launch.sidebarOrder : 999,
-          current: {
-            agent,
-            model: launch?.model ?? '',
-            effort: launch?.effort ?? ''
-          }
+      const bots: BotInfo[] = await Promise.all(
+        botEntries.map(async (raw) => {
+          const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
+          const name = raw.name as string
+          const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
+          const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
+          const chats =
+            isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
+          const specialty = typeof raw.specialty === 'string' ? raw.specialty : ''
+          const folder = launch?.folder ?? null
+          const avatar = await loadBotAvatar(folder, launch?.avatar ?? null)
+          const soul = readBotSoul(folder, specialty)
+
+          return {
+            id,
+            name,
+            tag: KNOWN_BOT_TAGS[name] ?? '',
+            paused: Boolean(raw.paused),
+            specialty,
+            folder,
+            avatarDataUrl: avatar.dataUrl,
+            avatarEmoji: avatar.emoji,
+            soulTitle: soul.title,
+            soulSummary: soul.summary,
+            soulSource: soul.source,
+            homeChatId: launch?.chatSessionId ?? null,
+            chatsCount: chats,
+            sidebarOrder: launch ? launch.sidebarOrder : 999,
+            current: {
+              agent,
+              model: launch?.model ?? '',
+              effort: launch?.effort ?? ''
+            }
+          } satisfies BotInfo
         })
-      }
+      )
 
       return { bots: sortBots(bots), warnings }
     },
@@ -567,6 +875,34 @@ export function createOrcaBackend(): OrcaBackend {
     async setBotConfig(botName, target, previous) {
       const args = buildBotSetArgs(botName, target, previous)
       await runOrcaJson(args, 20000)
+    },
+
+    async openBotHome(botName, homeChatId) {
+      let chatId = typeof homeChatId === 'string' && homeChatId.trim() ? homeChatId.trim() : null
+      if (!chatId) {
+        try {
+          const chatsRes = await runOrcaJson(['bot', 'chats', '--bot', botName, '--json'], 10000)
+          const chats = isRecord(chatsRes) && Array.isArray(chatsRes.chats) ? chatsRes.chats : []
+          const homeChat = chats.find((c) => isRecord(c) && c.home === true && typeof c.id === 'string')
+          if (isRecord(homeChat) && typeof homeChat.id === 'string' && homeChat.id.trim()) {
+            chatId = homeChat.id.trim()
+          }
+        } catch {
+          // Fall through to new-window fallback if chat listing fails.
+        }
+      }
+
+      if (chatId) {
+        try {
+          await runOrcaJson(['bot', 'chats', 'open', chatId, '--bot', botName, '--focus', '--json'], 10000)
+          return { opened: true, mode: 'home_chat' }
+        } catch {
+          // Fall back to opening the bot in a dedicated desktop window.
+        }
+      }
+
+      await runOrcaJson(['open', '--new-window', '--bot', botName, '--json'], 10000)
+      return { opened: true, mode: 'new_window' }
     },
 
     async openPanel(panelId) {

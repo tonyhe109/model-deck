@@ -24,7 +24,6 @@
     --orca-green-hover: #186b31;
     --orca-green-track: #d3ebd8;
     --orca-green-dot: #6eb382;
-    --orca-green-bar-off: #d6e6da;
     --orca-green-soft: rgba(30, 126, 59, 0.08);
     --orca-green-soft-strong: rgba(30, 126, 59, 0.14);
     --orca-green-border: rgba(30, 126, 59, 0.30);
@@ -47,17 +46,30 @@
     --sw-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 1px rgba(15, 23, 42, 0.04);
     --sw-shadow-pop: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
 
-    /* 已知模型代号色标 + 通用中性降级色标 */
-    --code-ne-bg: #eef2ff; --code-ne-fg: #4338ca;
-    --code-ca-bg: #f1f5f9; --code-ca-fg: #334155;
-    --code-he-bg: #ecfdf5; --code-he-fg: #047857;
-    --code-hy-bg: #f0f9ff; --code-hy-fg: #0369a1;
-    --code-or-bg: #f5f3ff; --code-or-fg: #6d28d9;
-    --code-63-bg: #fef3c7; --code-63-fg: #92400e;
-    --code-62-bg: #f3f4f6; --code-62-fg: #4b5563;
-    --code-pi-bg: #fdf2f8; --code-pi-fg: #9d174d;
-    --code-pm-bg: #f4f4f5; --code-pm-fg: #3f3f46;
-    --code-fb-bg: #f1f5f9; --code-fb-fg: #475569;
+    /* 推理等级语义色阶：Low 淡灰蓝 / Med 森林绿 / High 琥珀橙 / Extra 靛紫 */
+    --effort-auto-fg: #71717a;
+    --effort-auto-bg: rgba(113, 113, 122, 0.08);
+    --effort-auto-border: rgba(113, 113, 122, 0.24);
+
+    --effort-low-on: #5c7694;
+    --effort-low-off: rgba(92, 118, 148, 0.17);
+    --effort-low-bg: rgba(92, 118, 148, 0.085);
+    --effort-low-border: rgba(92, 118, 148, 0.25);
+
+    --effort-med-on: #198743;
+    --effort-med-off: rgba(25, 135, 67, 0.16);
+    --effort-med-bg: rgba(25, 135, 67, 0.085);
+    --effort-med-border: rgba(25, 135, 67, 0.25);
+
+    --effort-high-on: #e6680a;
+    --effort-high-off: rgba(230, 104, 10, 0.17);
+    --effort-high-bg: rgba(245, 158, 11, 0.11);
+    --effort-high-border: rgba(230, 104, 10, 0.30);
+
+    --effort-extra-on: #7c3aed;
+    --effort-extra-off: rgba(124, 58, 237, 0.18);
+    --effort-extra-bg: rgba(124, 58, 237, 0.10);
+    --effort-extra-border: rgba(124, 58, 237, 0.30);
   }
 
   html.dark {
@@ -77,7 +89,6 @@
     --orca-green-hover: #28a74e;
     --orca-green-track: rgba(34, 146, 68, 0.26);
     --orca-green-dot: rgba(134, 214, 158, 0.72);
-    --orca-green-bar-off: rgba(134, 214, 158, 0.22);
     --orca-green-soft: rgba(34, 146, 68, 0.16);
     --orca-green-soft-strong: rgba(34, 146, 68, 0.24);
     --orca-green-border: rgba(52, 184, 92, 0.42);
@@ -100,16 +111,29 @@
     --sw-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.36);
     --sw-shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.56);
 
-    --code-ne-bg: rgba(99, 102, 241, 0.22); --code-ne-fg: #a5b4fc;
-    --code-ca-bg: rgba(148, 163, 184, 0.18); --code-ca-fg: #cbd5e1;
-    --code-he-bg: rgba(16, 185, 129, 0.20); --code-he-fg: #6ee7b7;
-    --code-hy-bg: rgba(14, 165, 233, 0.20); --code-hy-fg: #7dd3fc;
-    --code-or-bg: rgba(139, 92, 246, 0.22); --code-or-fg: #c4b5fd;
-    --code-63-bg: rgba(245, 158, 11, 0.20); --code-63-fg: #fcd34d;
-    --code-62-bg: rgba(156, 163, 175, 0.18); --code-62-fg: #d1d5db;
-    --code-pi-bg: rgba(236, 72, 153, 0.22); --code-pi-fg: #f9a8d4;
-    --code-pm-bg: rgba(161, 161, 170, 0.20); --code-pm-fg: #d4d4d8;
-    --code-fb-bg: rgba(148, 163, 184, 0.18); --code-fb-fg: #cbd5e1;
+    --effort-auto-fg: #a1a1aa;
+    --effort-auto-bg: rgba(161, 161, 170, 0.12);
+    --effort-auto-border: rgba(161, 161, 170, 0.26);
+
+    --effort-low-on: #94aec9;
+    --effort-low-off: rgba(148, 174, 201, 0.20);
+    --effort-low-bg: rgba(148, 174, 201, 0.11);
+    --effort-low-border: rgba(148, 174, 201, 0.28);
+
+    --effort-med-on: #34c769;
+    --effort-med-off: rgba(52, 199, 105, 0.20);
+    --effort-med-bg: rgba(34, 146, 68, 0.16);
+    --effort-med-border: rgba(52, 199, 105, 0.34);
+
+    --effort-high-on: #fb923c;
+    --effort-high-off: rgba(251, 146, 60, 0.21);
+    --effort-high-bg: rgba(245, 158, 11, 0.15);
+    --effort-high-border: rgba(251, 146, 60, 0.36);
+
+    --effort-extra-on: #a78bfa;
+    --effort-extra-off: rgba(167, 139, 250, 0.22);
+    --effort-extra-bg: rgba(139, 92, 246, 0.18);
+    --effort-extra-border: rgba(167, 139, 250, 0.38);
   }
 
   @media (prefers-color-scheme: dark) {
@@ -130,7 +154,6 @@
       --orca-green-hover: #28a74e;
       --orca-green-track: rgba(34, 146, 68, 0.26);
       --orca-green-dot: rgba(134, 214, 158, 0.72);
-      --orca-green-bar-off: rgba(134, 214, 158, 0.22);
       --orca-green-soft: rgba(34, 146, 68, 0.16);
       --orca-green-soft-strong: rgba(34, 146, 68, 0.24);
       --orca-green-border: rgba(52, 184, 92, 0.42);
@@ -153,16 +176,29 @@
       --sw-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.36);
       --sw-shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.56);
 
-      --code-ne-bg: rgba(99, 102, 241, 0.22); --code-ne-fg: #a5b4fc;
-      --code-ca-bg: rgba(148, 163, 184, 0.18); --code-ca-fg: #cbd5e1;
-      --code-he-bg: rgba(16, 185, 129, 0.20); --code-he-fg: #6ee7b7;
-      --code-hy-bg: rgba(14, 165, 233, 0.20); --code-hy-fg: #7dd3fc;
-      --code-or-bg: rgba(139, 92, 246, 0.22); --code-or-fg: #c4b5fd;
-      --code-63-bg: rgba(245, 158, 11, 0.20); --code-63-fg: #fcd34d;
-      --code-62-bg: rgba(156, 163, 175, 0.18); --code-62-fg: #d1d5db;
-      --code-pi-bg: rgba(236, 72, 153, 0.22); --code-pi-fg: #f9a8d4;
-      --code-pm-bg: rgba(161, 161, 170, 0.20); --code-pm-fg: #d4d4d8;
-      --code-fb-bg: rgba(148, 163, 184, 0.18); --code-fb-fg: #cbd5e1;
+      --effort-auto-fg: #a1a1aa;
+      --effort-auto-bg: rgba(161, 161, 170, 0.12);
+      --effort-auto-border: rgba(161, 161, 170, 0.26);
+
+      --effort-low-on: #94aec9;
+      --effort-low-off: rgba(148, 174, 201, 0.20);
+      --effort-low-bg: rgba(148, 174, 201, 0.11);
+      --effort-low-border: rgba(148, 174, 201, 0.28);
+
+      --effort-med-on: #34c769;
+      --effort-med-off: rgba(52, 199, 105, 0.20);
+      --effort-med-bg: rgba(34, 146, 68, 0.16);
+      --effort-med-border: rgba(52, 199, 105, 0.34);
+
+      --effort-high-on: #fb923c;
+      --effort-high-off: rgba(251, 146, 60, 0.21);
+      --effort-high-bg: rgba(245, 158, 11, 0.15);
+      --effort-high-border: rgba(251, 146, 60, 0.36);
+
+      --effort-extra-on: #a78bfa;
+      --effort-extra-off: rgba(167, 139, 250, 0.22);
+      --effort-extra-bg: rgba(139, 92, 246, 0.18);
+      --effort-extra-border: rgba(167, 139, 250, 0.38);
     }
   }
 
@@ -188,10 +224,10 @@
   }
 
   .shell {
-    padding: 12px 14px 13px;
+    padding: 10px 14px 10px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
     width: 100%;
   }
 
@@ -201,7 +237,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    min-height: 30px;
+    min-height: 28px;
   }
 
   .top-left {
@@ -518,8 +554,8 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 34px;
-    padding: 4px 8px;
+    min-height: 32px;
+    padding: 3px 8px;
     background: var(--sw-secondary);
     border-radius: 9px;
     flex-wrap: wrap;
@@ -781,8 +817,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    min-height: 36px;
-    padding: 4px 8px;
+    min-height: 34px;
+    padding: 3px 8px;
     border-radius: 9px;
     border: 1px solid var(--sw-border);
     background: var(--sw-card);
@@ -976,10 +1012,10 @@
 
   .bot-row {
     display: grid;
-    grid-template-columns: 18px minmax(156px, 1fr) 92px minmax(230px, 1.05fr);
+    grid-template-columns: 18px minmax(202px, 1.08fr) minmax(194px, 1.08fr) minmax(206px, 0.96fr);
     align-items: center;
     gap: 10px;
-    height: 40px;
+    height: 39px;
     padding: 0 11px 0 10px;
     border-bottom: 1px solid var(--sw-border);
     position: relative;
@@ -1026,7 +1062,7 @@
   }
 
   .bot-row.header {
-    height: 30px;
+    height: 28px;
     background: var(--sw-muted);
     color: var(--sw-muted-fg);
     font-size: 11px;
@@ -1134,12 +1170,106 @@
     box-shadow: 0 0 0 2px var(--orca-green-soft-strong);
   }
 
-  /* 列 2：Bot 名称 + 浅灰角色标签（永不截断） */
+  /* 列 2：Bot 头像 + 运行/暂停状态点 + 名称 + 角色标签 + 跳转主页按钮 */
   .bot-cell {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .bot-identity {
+    display: inline-flex;
+    align-items: center;
     gap: 7px;
     min-width: 0;
+    flex: 1;
+    padding: 2px 5px 2px 2px;
+    margin-left: -2px;
+    border-radius: 7px;
+    cursor: default;
+    outline: none;
+    transition: background 0.12s ease;
+  }
+
+  .bot-identity:hover,
+  .bot-identity:focus-visible {
+    background: var(--pop-hover);
+  }
+
+  .bot-avatar-wrap {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+
+  .bot-avatar-img,
+  .bot-avatar-emoji,
+  .bot-avatar-fallback {
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  .bot-avatar-img {
+    object-fit: cover;
+    border: 1px solid var(--sw-border);
+    background: var(--sw-muted);
+  }
+
+  .bot-avatar-emoji {
+    font-size: 13px;
+    line-height: 1;
+    background: var(--sw-muted);
+    border: 1px solid var(--sw-border);
+  }
+
+  .bot-avatar-fallback {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    border: 1px solid transparent;
+  }
+
+  .bot-row.is-paused .bot-avatar-img,
+  .bot-row.is-paused .bot-avatar-emoji,
+  .bot-row.is-paused .bot-avatar-fallback {
+    filter: grayscale(0.58);
+    opacity: 0.78;
+  }
+
+  .bot-status-dot {
+    position: absolute;
+    right: -1.5px;
+    bottom: -1.5px;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    border: 1.5px solid var(--sw-card);
+    box-sizing: border-box;
+  }
+
+  .bot-status-dot.is-running {
+    background: var(--orca-green);
+  }
+
+  .bot-status-dot.is-paused {
+    background: var(--orca-amber);
+  }
+
+  .bot-name-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
   }
 
   .bot-name {
@@ -1147,30 +1277,91 @@
     font-size: 12.5px;
     color: var(--sw-fg);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     letter-spacing: -0.01em;
+    min-width: 0;
   }
 
   .bot-tag {
     font-size: 11px;
     color: var(--sw-muted-fg);
     white-space: nowrap;
+    flex-shrink: 0;
   }
 
-  /* 列 3：当前线上极简视觉编码槽（图标 + 模型色标 + 4 格信号条 + 变更箭头） */
+  .bot-paused-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    background: var(--orca-amber-soft);
+    border: 1px solid var(--orca-amber-border);
+    color: var(--orca-amber-text);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .bot-jump-btn {
+    border: none;
+    background: transparent;
+    color: var(--sw-muted-fg);
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 5.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    opacity: 0.44;
+    transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  }
+
+  .bot-row:hover .bot-jump-btn,
+  .bot-jump-btn:focus-visible {
+    opacity: 0.82;
+  }
+
+  .bot-jump-btn:hover:not(:disabled) {
+    opacity: 1;
+    background: var(--orca-green-soft);
+    color: var(--orca-green-text);
+  }
+
+  .bot-jump-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--orca-green-soft-strong);
+  }
+
+  .bot-jump-btn:disabled {
+    opacity: 0.65;
+    cursor: progress;
+  }
+
+  /* 列 3：当前线上（引擎图标 + 模型全称 + 语义色阶分段能量胶囊 + 变更箭头） */
   .live-cell {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    width: 92px;
-    flex-shrink: 0;
+    gap: 6px;
+    min-width: 0;
   }
 
   .live-glyph {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 3px 5px;
-    margin-left: -5px;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    max-width: 244px;
+    min-width: 0;
+    padding: 3px 6px;
+    margin-left: -6px;
     border-radius: 6px;
     cursor: default;
     outline: none;
@@ -1186,65 +1377,86 @@
     flex-shrink: 0;
   }
 
-  .model-code {
+  .live-model-wrap {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 18px;
-    border-radius: 5px;
-    font-size: 10.5px;
-    font-weight: 600;
-    line-height: 1;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
   }
 
-  .code-ne { background: var(--code-ne-bg); color: var(--code-ne-fg); }
-  .code-ca { background: var(--code-ca-bg); color: var(--code-ca-fg); }
-  .code-he { background: var(--code-he-bg); color: var(--code-he-fg); }
-  .code-hy { background: var(--code-hy-bg); color: var(--code-hy-fg); }
-  .code-or { background: var(--code-or-bg); color: var(--code-or-fg); }
-  .code-63 { background: var(--code-63-bg); color: var(--code-63-fg); }
-  .code-62 { background: var(--code-62-bg); color: var(--code-62-fg); }
-  .code-pi { background: var(--code-pi-bg); color: var(--code-pi-fg); }
-  .code-pm { background: var(--code-pm-bg); color: var(--code-pm-fg); }
-  .code-fb { background: var(--code-fb-bg); color: var(--code-fb-fg); }
+  .live-model-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--sw-fg);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
 
-  /* 4 格阶梯信号条 */
-  .signal-bars {
+  /* 语义色阶 + 横向饱满分段能量胶囊（Low 灰蓝1格 / Med 森林绿2格 / High 琥珀橙3格 / Extra 靛紫4格） */
+  .effort-meter {
     display: inline-flex;
-    align-items: flex-end;
-    gap: 1.8px;
-    width: 16px;
-    height: 12px;
+    align-items: center;
+    gap: 2.5px;
+    height: 18px;
+    padding: 0 5.5px;
+    border-radius: 999px;
+    border: 1px solid transparent;
     flex-shrink: 0;
+    transition: background 0.14s ease, border-color 0.14s ease;
   }
 
-  .signal-bar {
-    width: 2.5px;
-    border-radius: 1px;
-    background: var(--orca-green-bar-off);
+  .effort-seg {
+    width: 9px;
+    height: 5px;
+    border-radius: 999px;
     transition: background 0.14s ease;
   }
 
-  .signal-bar.on {
-    background: var(--orca-green);
+  .effort-meter.lv-1 {
+    background: var(--effort-low-bg);
+    border-color: var(--effort-low-border);
+  }
+  .effort-meter.lv-1 .effort-seg { background: var(--effort-low-off); }
+  .effort-meter.lv-1 .effort-seg.on { background: var(--effort-low-on); }
+
+  .effort-meter.lv-2 {
+    background: var(--effort-med-bg);
+    border-color: var(--effort-med-border);
+  }
+  .effort-meter.lv-2 .effort-seg { background: var(--effort-med-off); }
+  .effort-meter.lv-2 .effort-seg.on { background: var(--effort-med-on); }
+
+  .effort-meter.lv-3 {
+    background: var(--effort-high-bg);
+    border-color: var(--effort-high-border);
+  }
+  .effort-meter.lv-3 .effort-seg { background: var(--effort-high-off); }
+  .effort-meter.lv-3 .effort-seg.on { background: var(--effort-high-on); }
+
+  .effort-meter.lv-4 {
+    background: var(--effort-extra-bg);
+    border-color: var(--effort-extra-border);
+  }
+  .effort-meter.lv-4 .effort-seg { background: var(--effort-extra-off); }
+  .effort-meter.lv-4 .effort-seg.on { background: var(--effort-extra-on); }
+
+  .effort-meter.lv-0 {
+    background: var(--effort-auto-bg);
+    border-color: var(--effort-auto-border);
+    border-style: dashed;
+    padding: 0 7px;
   }
 
-  .signal-bar.b1 { height: 4px; }
-  .signal-bar.b2 { height: 6.5px; }
-  .signal-bar.b3 { height: 9px; }
-  .signal-bar.b4 { height: 11.5px; }
-
-  .signal-auto-dot {
-    width: 5px;
-    height: 5px;
+  .effort-auto-dash {
+    width: 14px;
+    height: 2px;
     border-radius: 999px;
-    background: var(--sw-muted-fg);
-    opacity: 0.45;
-    margin: 0 auto 3px;
+    background: var(--effort-auto-fg);
+    opacity: 0.72;
   }
 
   .diff-arrow {
@@ -1829,20 +2041,17 @@
     white-space: nowrap;
   }
 
-  .legend-grid {
-    display: grid;
-    grid-template-columns: repeat(2, auto);
-    gap: 5px 14px;
-    margin-top: 6px;
+  .legend-title {
+    font-weight: 600;
+    font-size: 11.5px;
+    color: var(--sw-fg);
   }
 
-  .legend-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .legend-desc {
+    margin-top: 3px;
     font-size: 11px;
-    color: var(--sw-fg);
-    white-space: nowrap;
+    line-height: 1.4;
+    color: var(--sw-muted-fg);
   }
 
   .legend-sep {
@@ -1851,23 +2060,135 @@
     background: var(--sw-border);
   }
 
-  .legend-signals {
+  .legend-effort-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .legend-effort-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
+    gap: 8px;
     font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .legend-effort-name {
+    min-width: 44px;
+    font-weight: 600;
+    color: var(--sw-fg);
+  }
+
+  .legend-effort-note {
     color: var(--sw-muted-fg);
   }
 
-  .legend-sig-item {
+  /* SOUL 悬浮卡片 */
+  .tip-soul-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .tip-soul-id {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .tip-soul-avatar .bot-avatar-img,
+  .tip-soul-avatar .bot-avatar-emoji,
+  .tip-soul-avatar .bot-avatar-fallback {
+    width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .tip-soul-names {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .tip-soul-botname {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sw-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tip-soul-sub {
+    font-size: 10.5px;
+    color: var(--sw-muted-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tip-state-pill {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    height: 18px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
-  /* ========= 窄屏自适应（<= 580px） ========= */
-  @media (max-width: 580px) {
+  .tip-state-pill.is-running {
+    background: var(--orca-green-soft);
+    border: 1px solid var(--orca-green-border);
+    color: var(--orca-green-text);
+  }
+
+  .tip-state-pill.is-paused {
+    background: var(--orca-amber-soft);
+    border: 1px solid var(--orca-amber-border);
+    color: var(--orca-amber-text);
+  }
+
+  .tip-soul-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--sw-fg);
+    margin-bottom: 4px;
+  }
+
+  .tip-soul-body {
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--sw-fg);
+    opacity: 0.9;
+    white-space: pre-line;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 9;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .tip-soul-foot {
+    margin-top: 7px;
+    padding-top: 6px;
+    border-top: 1px solid var(--sw-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10px;
+    color: var(--sw-muted-fg);
+  }
+
+  /* ========= 窄屏自适应（<= 620px） ========= */
+  @media (max-width: 620px) {
     .topbar { flex-wrap: wrap; gap: 6px; }
     .usage-group { margin-left: 0; width: 100%; }
     .smart-bar { flex-wrap: wrap; padding: 6px 8px; }
@@ -1882,6 +2203,9 @@
     .bot-row > :nth-child(3),
     .bot-row > :nth-child(4) {
       grid-column: 2;
+    }
+    .live-glyph {
+      max-width: none;
     }
   }
 </style>
@@ -2075,6 +2399,60 @@
     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
   }
 
+  function svgExternalJump(size = 12.5) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`;
+  }
+
+  const AVATAR_FALLBACK_PALETTES = [
+    { bg: '#e0f2fe', fg: '#0369a1', border: 'rgba(3, 105, 161, 0.20)' },
+    { bg: '#dcfce7', fg: '#15803d', border: 'rgba(21, 128, 61, 0.20)' },
+    { bg: '#fef3c7', fg: '#b45309', border: 'rgba(180, 83, 9, 0.22)' },
+    { bg: '#ede9fe', fg: '#6d28d9', border: 'rgba(109, 40, 217, 0.20)' },
+    { bg: '#fce7f3', fg: '#be185d', border: 'rgba(190, 24, 93, 0.20)' },
+    { bg: '#e0e7ff', fg: '#4338ca', border: 'rgba(67, 56, 202, 0.20)' },
+    { bg: '#ccfbf1', fg: '#0f766e', border: 'rgba(15, 118, 110, 0.20)' },
+    { bg: '#ffedd5', fg: '#c2410c', border: 'rgba(194, 65, 12, 0.22)' }
+  ];
+
+  function getBotInitials(name, tag) {
+    const cleanName = String(name || '').trim();
+    const stripped = cleanName.replace(/^team\s*-\s*/i, '').trim() || cleanName;
+    if (/[\u4e00-\u9fff]/.test(stripped)) {
+      return stripped.charAt(0);
+    }
+    const cleanTag = String(tag || '').trim();
+    if (cleanTag && /[\u4e00-\u9fff]/.test(cleanTag)) {
+      return cleanTag.charAt(0);
+    }
+    const alpha = stripped.replace(/[^a-zA-Z0-9]/g, '');
+    return (alpha.charAt(0) || 'B').toUpperCase();
+  }
+
+  function getAvatarPalette(seed) {
+    const s = String(seed || 'bot');
+    let hash = 0;
+    for (let i = 0; i < s.length; i += 1) {
+      hash = ((hash << 5) - hash + s.charCodeAt(i)) | 0;
+    }
+    return AVATAR_FALLBACK_PALETTES[Math.abs(hash) % AVATAR_FALLBACK_PALETTES.length];
+  }
+
+  function isSafeAvatarDataUrl(url) {
+    return typeof url === 'string' && /^data:image\/(png|webp|jpeg|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(url);
+  }
+
+  function renderBotAvatarVisualHTML(bot) {
+    if (isSafeAvatarDataUrl(bot.avatarDataUrl)) {
+      return `<img class="bot-avatar-img" src="${escapeHtml(bot.avatarDataUrl)}" alt="" decoding="async" />`;
+    }
+    if (bot.avatarEmoji) {
+      return `<span class="bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.avatarEmoji)}</span>`;
+    }
+    const pal = getAvatarPalette(bot.name);
+    const ch = getBotInitials(bot.name, bot.tag);
+    return `<span class="bot-avatar-fallback" aria-hidden="true" style="background:${pal.bg};color:${pal.fg};border-color:${pal.border};">${escapeHtml(ch)}</span>`;
+  }
+
   function deriveFallbackCode(modelId) {
     const raw = String(modelId || '').trim();
     if (!raw) return 'Md';
@@ -2256,6 +2634,8 @@
     get USAGE() { return usageByAgent; },
     getEngineVisual,
     getModelBadge,
+    resolveSignalLevel,
+    renderEffortMeterHTML,
     formatCountdown
   };
 
@@ -2396,16 +2776,86 @@
     tooltipEl.style.top = `${Math.round(top)}px`;
   }
 
+  function showSoulTooltip(anchorEl, bot) {
+    if (popoverState.open) return;
+    const isPaused = Boolean(bot.paused);
+    const statusPill = isPaused
+      ? '<span class="tip-state-pill is-paused">⏸ 已暂停</span>'
+      : '<span class="tip-state-pill is-running">● 运行中</span>';
+    const subParts = [];
+    if (bot.tag) subParts.push(bot.tag);
+    if (bot.folder) subParts.push(bot.folder);
+    const summaryText = bot.soulSummary || bot.specialty || '暂无 SOUL 简介';
+    const sourceLabel = bot.soulSource === 'soul_md' && bot.folder
+      ? `SOUL.md · ~/.orca/bots/${bot.folder}`
+      : bot.soulSource === 'specialty'
+        ? '来源：Bot 简介'
+        : '暂未配置 SOUL.md';
+    const rightHint = isPaused
+      ? '可在 Orca Bot 设置中恢复'
+      : '点击右侧 ↗ 跳转主页';
+
+    tooltipEl.innerHTML = `
+      <div class="tip-soul-head">
+        <div class="tip-soul-id">
+          <span class="tip-soul-avatar">${renderBotAvatarVisualHTML(bot)}</span>
+          <div class="tip-soul-names">
+            <span class="tip-soul-botname">${escapeHtml(bot.name)}</span>
+            ${subParts.length ? `<span class="tip-soul-sub">${escapeHtml(subParts.join(' · '))}</span>` : ''}
+          </div>
+        </div>
+        ${statusPill}
+      </div>
+      <div class="legend-sep"></div>
+      ${bot.soulTitle ? `<div class="tip-soul-title">${escapeHtml(bot.soulTitle)}</div>` : ''}
+      <div class="tip-soul-body">${escapeHtml(summaryText)}</div>
+      <div class="tip-soul-foot">
+        <span>${escapeHtml(sourceLabel)}</span>
+        <span>${escapeHtml(rightHint)}</span>
+      </div>
+    `;
+    tooltipEl.setAttribute('aria-hidden', 'false');
+    tooltipEl.classList.add('visible');
+    positionTooltip(anchorEl);
+  }
+
   function showLiveTooltip(anchorEl, origCfg, draftCfg, isChanged) {
     if (popoverState.open) return;
+    const origBadge = getModelBadge(origCfg.agent, origCfg.model);
+    const origVis = getEngineVisual(origCfg.agent);
+    const origEffText = origCfg.effort ? formatEffortLabel(origCfg.effort) : '自动';
+    const origMeter = renderEffortMeterHTML(origCfg.effort, origBadge.efforts);
+
     if (!isChanged) {
-      tooltipEl.innerHTML = `<div class="tip-line"><span class="tip-k">当前线上：</span><span class="tip-v">${escapeHtml(formatFullCfg(origCfg))}</span></div>`;
-    } else {
       tooltipEl.innerHTML = `
         <div class="tip-line">
-          <span class="tip-k">当前线上：</span><span class="tip-v">${escapeHtml(formatFullCfg(origCfg))}</span>
+          <span class="tip-k">当前线上：</span>
+          ${origVis.renderIcon(12.5)}
+          <span class="tip-v">${escapeHtml(origBadge.label)}</span>
+          ${origMeter}
+          <span class="tip-k">${escapeHtml(origEffText)}</span>
+        </div>
+      `;
+    } else {
+      const draftBadge = getModelBadge(draftCfg.agent, draftCfg.model);
+      const draftVis = getEngineVisual(draftCfg.agent);
+      const draftEffText = draftCfg.effort ? formatEffortLabel(draftCfg.effort) : '自动';
+      const draftMeter = renderEffortMeterHTML(draftCfg.effort, draftBadge.efforts);
+      tooltipEl.innerHTML = `
+        <div class="tip-line">
+          <span class="tip-k">当前线上：</span>
+          ${origVis.renderIcon(12.5)}
+          <span class="tip-v">${escapeHtml(origBadge.label)}</span>
+          ${origMeter}
+          <span class="tip-k">${escapeHtml(origEffText)}</span>
+        </div>
+        <div class="tip-line" style="margin-top:4px;">
           <span class="tip-arrow">→</span>
-          <span class="tip-k">待切换：</span><span class="tip-new">${escapeHtml(formatFullCfg(draftCfg))}</span>
+          <span class="tip-k">待切换：</span>
+          ${draftVis.renderIcon(12.5)}
+          <span class="tip-new">${escapeHtml(draftBadge.label)}</span>
+          ${draftMeter}
+          <span class="tip-new">${escapeHtml(draftEffText)}</span>
         </div>
       `;
     }
@@ -2468,53 +2918,33 @@
     positionTooltip(anchorEl);
   }
 
-  function renderSignalBarsHTML(effort, modelEfforts) {
+  function renderEffortMeterHTML(effort, modelEfforts) {
     const lv = resolveSignalLevel(effort, modelEfforts);
     if (!lv) {
-      return `<span class="signal-bars" aria-hidden="true"><span class="signal-auto-dot"></span></span>`;
+      return `<span class="effort-meter lv-0" data-effort-level="0" aria-hidden="true"><span class="effort-auto-dash"></span></span>`;
     }
     return `
-      <span class="signal-bars" aria-hidden="true">
-        <span class="signal-bar b1${lv >= 1 ? ' on' : ''}"></span>
-        <span class="signal-bar b2${lv >= 2 ? ' on' : ''}"></span>
-        <span class="signal-bar b3${lv >= 3 ? ' on' : ''}"></span>
-        <span class="signal-bar b4${lv >= 4 ? ' on' : ''}"></span>
+      <span class="effort-meter lv-${lv}" data-effort-level="${lv}" aria-hidden="true">
+        <span class="effort-seg${lv >= 1 ? ' on' : ''}"></span>
+        <span class="effort-seg${lv >= 2 ? ' on' : ''}"></span>
+        <span class="effort-seg${lv >= 3 ? ' on' : ''}"></span>
+        <span class="effort-seg${lv >= 4 ? ' on' : ''}"></span>
       </span>
     `;
   }
 
   function showLegendTooltip(anchorEl) {
     if (popoverState.open) return;
-    const seen = new Set();
-    const legendModels = [];
-    // 优先展示当前使用中或核心已知模型，避免列表过长
-    botList.forEach((b) => {
-      const cfg = applied[b.name];
-      if (!cfg || !cfg.model || seen.has(cfg.model)) return;
-      seen.add(cfg.model);
-      legendModels.push(getModelBadge(cfg.agent, cfg.model));
-    });
-    engineCatalog.forEach((eng) => {
-      eng.models.slice(0, 4).forEach((m) => {
-        if (legendModels.length >= 10 || seen.has(m.id)) return;
-        seen.add(m.id);
-        legendModels.push(m);
-      });
-    });
-
-    const items = legendModels
-      .map((m) => `<span class="legend-item"><span class="model-code ${escapeHtml(m.codeCls)}">${escapeHtml(m.code)}</span><span>${escapeHtml(m.label)}</span></span>`)
-      .join('');
     tooltipEl.innerHTML = `
-      <div style="font-weight:600;font-size:11.5px;color:var(--sw-fg);">当前线上视觉编码图例（未知模型自动中性短代号）</div>
-      <div class="legend-grid">${items}</div>
+      <div class="legend-title">当前线上 · 模型全称与推理等级图例</div>
+      <div class="legend-desc">左侧显示引擎图标与完整模型名称（空间不足时省略，悬停查看全称），右侧以语义色阶分段能量胶囊直观区分推理强度：</div>
       <div class="legend-sep"></div>
-      <div class="legend-signals">
-        <span class="legend-sig-item">${renderSignalBarsHTML('low')}Low</span>
-        <span class="legend-sig-item">${renderSignalBarsHTML('medium')}Med</span>
-        <span class="legend-sig-item">${renderSignalBarsHTML('high')}High</span>
-        <span class="legend-sig-item">${renderSignalBarsHTML('xhigh')}Extra+</span>
-        <span class="legend-sig-item">${renderSignalBarsHTML('')}自动</span>
+      <div class="legend-effort-list">
+        <div class="legend-effort-row">${renderEffortMeterHTML('low')}<span class="legend-effort-name">Low</span><span class="legend-effort-note">1 格 · 灰蓝 · 轻快低推理</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('medium')}<span class="legend-effort-name">Med</span><span class="legend-effort-note">2 格 · 森林绿 · 标准平衡</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('high')}<span class="legend-effort-name">High</span><span class="legend-effort-note">3 格 · 琥珀橙 · 深度高推理</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('xhigh')}<span class="legend-effort-name">Extra+</span><span class="legend-effort-note">4 格 · 靛紫 · 极高 / Max</span></div>
+        <div class="legend-effort-row">${renderEffortMeterHTML('')}<span class="legend-effort-name">自动</span><span class="legend-effort-note">虚线胶囊 · 由模型默认决定</span></div>
       </div>
     `;
     tooltipEl.setAttribute('aria-hidden', 'false');
@@ -3620,7 +4050,7 @@
 
     const thLive = document.createElement('div');
     thLive.className = 'th-with-info';
-    thLive.innerHTML = `<span>当前线上</span><button type="button" class="info-hint-btn" id="legendHintBtn" aria-label="查看当前线上视觉编码图例">?</button>`;
+    thLive.innerHTML = `<span>当前线上</span><button type="button" class="info-hint-btn" id="legendHintBtn" aria-label="查看当前线上推理等级图例">?</button>`;
     const legendBtn = thLive.querySelector('#legendHintBtn');
     legendBtn.onmouseenter = () => showLegendTooltip(legendBtn);
     legendBtn.onmouseleave = hideTooltip;
@@ -3675,7 +4105,10 @@
       const origBadge = getModelBadge(orig.agent, orig.model);
 
       const row = document.createElement('div');
-      row.className = 'bot-row' + (selectedBots.has(bot.name) ? ' selected' : '') + (isChanged ? ' changed' : '');
+      row.className = 'bot-row'
+        + (selectedBots.has(bot.name) ? ' selected' : '')
+        + (isChanged ? ' changed' : '')
+        + (bot.paused ? ' is-paused' : '');
       row.dataset.bot = bot.name;
 
       /* 列 1：勾选 */
@@ -3692,13 +4125,62 @@
       };
       row.appendChild(cb);
 
-      /* 列 2：Bot 名称 + 浅灰角色标签（永不截断） */
+      /* 列 2：Bot 头像 + 运行/暂停状态点 + 名称 + 角色标签 + 跳转主页按钮 */
       const nameCell = document.createElement('div');
       nameCell.className = 'bot-cell';
-      nameCell.innerHTML = `<span class="bot-name">${escapeHtml(bot.name)}</span>${bot.tag ? `<span class="bot-tag">${escapeHtml(bot.tag)}</span>` : ''}`;
+
+      const identity = document.createElement('div');
+      identity.className = 'bot-identity';
+      identity.tabIndex = 0;
+      identity.setAttribute('aria-label', `${bot.name}${bot.tag ? ' ' + bot.tag : ''}，${bot.paused ? '已暂停' : '运行中'}，悬停查看 SOUL`);
+      identity.innerHTML = `
+        <span class="bot-avatar-wrap" title="${bot.paused ? '已暂停' : '运行中'}">
+          ${renderBotAvatarVisualHTML(bot)}
+          <span class="bot-status-dot ${bot.paused ? 'is-paused' : 'is-running'}" aria-hidden="true"></span>
+        </span>
+        <span class="bot-name-wrap">
+          <span class="bot-name">${escapeHtml(bot.name)}</span>
+          ${bot.tag ? `<span class="bot-tag">${escapeHtml(bot.tag)}</span>` : ''}
+          ${bot.paused ? '<span class="bot-paused-badge">已暂停</span>' : ''}
+        </span>
+      `;
+      identity.onmouseenter = () => showSoulTooltip(identity, bot);
+      identity.onmouseleave = hideTooltip;
+      identity.onfocus = () => showSoulTooltip(identity, bot);
+      identity.onblur = hideTooltip;
+      nameCell.appendChild(identity);
+
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'bot-jump-btn';
+      jumpBtn.title = `一键跳转到「${bot.name}」主页`;
+      jumpBtn.setAttribute('aria-label', `一键跳转到 ${bot.name} 主页`);
+      jumpBtn.innerHTML = svgExternalJump(12.5);
+      jumpBtn.onclick = async (e) => {
+        e.stopPropagation();
+        if (jumpBtn.disabled) return;
+        closePopover(false);
+        hideTooltip();
+        jumpBtn.disabled = true;
+        jumpBtn.innerHTML = '<svg class="spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>';
+        try {
+          await window.orca.plugin.request('switcher.openBotHome', {
+            botName: bot.name,
+            homeChatId: bot.homeChatId || null
+          });
+          showSuccessNotice(`已跳转到「${bot.name}」主页`);
+        } catch (err) {
+          showFeedback(true, `跳转「${bot.name}」主页失败`, err && err.message ? err.message : String(err));
+        } finally {
+          jumpBtn.disabled = false;
+          jumpBtn.innerHTML = svgExternalJump(12.5);
+        }
+      };
+      nameCell.appendChild(jumpBtn);
+
       row.appendChild(nameCell);
 
-      /* 列 3：当前线上极简视觉编码（图标 + 代号色标 + 4 格信号条）+ 变更箭头 */
+      /* 列 3：当前线上（引擎图标 + 完整模型名 + 语义色阶分段能量胶囊）+ 变更箭头 */
       const liveCell = document.createElement('div');
       liveCell.className = 'live-cell';
 
@@ -3707,9 +4189,11 @@
       glyph.tabIndex = 0;
       glyph.setAttribute('aria-label', `当前线上：${formatFullCfg(orig)}`);
       glyph.innerHTML = `
-        ${origEngVis.renderIcon(13)}
-        <span class="model-code ${escapeHtml(origBadge.codeCls)}">${escapeHtml(origBadge.code)}</span>
-        ${renderSignalBarsHTML(orig.effort, origBadge.efforts)}
+        <span class="live-model-wrap">
+          ${origEngVis.renderIcon(14)}
+          <span class="live-model-name">${escapeHtml(origBadge.label)}</span>
+        </span>
+        ${renderEffortMeterHTML(orig.effort, origBadge.efforts)}
       `;
       glyph.onmouseenter = () => showLiveTooltip(glyph, orig, cur, isChanged);
       glyph.onmouseleave = hideTooltip;
