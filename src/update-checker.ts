@@ -2,7 +2,7 @@
 
 import type { PluginInstallKind, UpdateInfo } from './protocol.ts'
 
-export const PLUGIN_VERSION = '0.3.1'
+export const PLUGIN_VERSION = '0.3.2'
 export const GITHUB_REPO = 'tonyhe109/model-deck'
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`

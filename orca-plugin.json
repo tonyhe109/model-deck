@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "model-deck",
   "name": "ModelDeck",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Multi-host AI model deck for Orca bots — live segmented quota strip, grouped model filter, daily token sorting, hybrid presets, and one-click updates.",
   "author": {
     "name": "tonyhe109",

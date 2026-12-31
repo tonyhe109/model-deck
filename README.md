@@ -4,7 +4,7 @@
   <p><strong>Multi-host AI model console, live segmented quota strip &amp; hybrid preset deck for all your Orca bots.</strong></p>
 
   <p>
-    <a href="https://github.com/tonyhe109/model-deck/releases"><img src="https://img.shields.io/badge/version-0.3.1-5849d9?style=flat-square" alt="Version 0.3.1" /></a>
+    <a href="https://github.com/tonyhe109/model-deck/releases"><img src="https://img.shields.io/badge/version-0.3.2-5849d9?style=flat-square" alt="Version 0.3.2" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-058578?style=flat-square" alt="MIT License" /></a>
     <a href="https://orca.dev/plugins/tonyhe109/model-deck"><img src="https://img.shields.io/badge/Orca-Plugin-6253e5?style=flat-square" alt="Orca Plugin" /></a>
   </p>
@@ -55,7 +55,7 @@ When you run a team of Orca bots across multiple engines (`Antigravity / Gemini`
 - **Daily Token Rollup, Sorting &amp; Hover Quick-Peek**:
   - Aggregates today's local token usage per bot and across the entire fleet, supports clickable **`Tokens today ↑↓`** sorting, and opens a buffered Hover Quick-Peek card showing `SOUL.md` positioning, token breakdown, active chats, and one-click **Open Bot Home**.
 - **Built-in Version Check &amp; One-Click Update**:
-  - Subtle `v0.3.1` version badge in the top bar with silent, 12-hour cached GitHub release checks (completely offline-safe, zero warning spam). When a newer version is released, a compact `↑ vX.Y.Z` pill lights up with release notes and one-click marketplace updating (respecting Orca's permission-approval guardrails).
+  - Subtle `v0.3.2` version badge in the top bar with silent, 12-hour cached GitHub release checks (completely offline-safe, zero warning spam). When a newer version is released, a compact `↑ vX.Y.Z` pill lights up with release notes and one-click marketplace updating (respecting Orca's permission-approval guardrails).
 - **Automatic Bilingual UI (`English` / `简体中文`) &amp; Light/Dark Themes**:
   - Automatically follows Orca's UI language and Light/Dark theme, with an instant `EN / 中` switcher right in the header.
 
@@ -112,13 +112,13 @@ orca plugin inspect . --json
 
 ## 简体中文简介
 
-**ModelDeck v0.3.1** 是面向 Orca 多主机、多 Bot 用户的紫靛主视觉模型控制台、混搭方案面板与实时配额监控插件：
+**ModelDeck v0.3.2** 是面向 Orca 多主机、多 Bot 用户的紫靛主视觉模型控制台、混搭方案面板与实时配额监控插件：
 
 - **多主机隔离控制**：统一管理本机与已配对远端主机的 Bot，严格隔离本机与远端数据，远端清晰标明只写边界。
 - **自由混搭编排与方案预设**：按主机保存、覆盖、删除单引擎或跨引擎混搭方案，预选预览后再确认写入。
 - **三合一原生 Popover + 批量编辑**：在一枚自适应弹层内同时选择引擎、模型与推理等级，支持跨引擎搜索、手动同步目录与勾选批量赋值。
 - **实时配额能量条 + 今日 Token 汇总排序**：单行 16 格微格能量条直览各引擎剩余配额与重置倒计时；列表实时汇总今日 Token 总量，支持点击「今日 Token ↑↓」排序与悬停速览卡直达 Bot 主页。
-- **版本提醒与一键更新**：顶栏轻量化 `v0.3.1` 标签 + 后台 12 小时静默检查新版本（断网零报错、零弹窗）；发现新版时亮起 `↑ vX.Y.Z` 胶囊，支持市场版一键更新与权限确认温和引导，本地目录版自动保护不误触发。
+- **版本提醒与一键更新**：顶栏轻量化 `v0.3.2` 标签 + 后台 12 小时静默检查新版本（断网零报错、零弹窗）；发现新版时亮起 `↑ vX.Y.Z` 胶囊，支持市场版一键更新与权限确认温和引导，本地目录版自动保护不误触发。
 - **自动双语 &amp; 浅/深双主题**：默认跟随 Orca 界面语言与明暗主题，支持顶栏一键切换 `EN / 中`。
 - **零新增权限、隐私透明**：仅使用 `storage:own` 与 `notifications:show`，全部本地采集均为只读，仅向 GitHub 公开接口只读查询 `tonyhe109/model-deck` 最新版本号，绝不上传任何本地 Bot 或 Token 数据。
 

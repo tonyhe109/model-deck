@@ -1262,18 +1262,22 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
   }
 })
 
-test('panel HTML implements ModelDeck v0.3.1 indigo design, version update badge, host selector, quota strip, grouped model filter, token sorting, 4-dot effort scale, and 380ms/150ms buffered quick card', () => {
+test('panel HTML implements ModelDeck v0.3.2 indigo design, version update badge, host selector, quota strip, grouped model filter, token sorting, 4-dot effort scale, and 380ms/150ms buffered quick card', () => {
   const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
   const manifest = JSON.parse(readFileSync(join(process.cwd(), 'orca-plugin.json'), 'utf8'))
 
   // Manifest version, marketplace media, & unchanged capabilities
-  assert.equal(manifest.version, '0.3.1')
+  assert.equal(manifest.version, '0.3.2')
   assert.equal(manifest.cover?.path, 'assets/preview.png')
   assert.equal(manifest.screenshots?.[0]?.path, 'assets/screenshot-filter.png')
   assert.deepEqual(
     manifest.capabilities.map((c: { kind: string }) => c.kind),
     ['storage:own', 'notifications:show']
   )
+
+  // Empty local host guides user to switch to a remote host when remote hosts exist
+  assert.match(html, /No local bots yet\. Switch to a remote host to manage its bots\./)
+  assert.match(html, /本机暂无 Bot，可切换至远端主机管理/)
 
   // Version badge, update pill, and update popover RPC hooks
   assert.match(html, /class="verTag"/)
@@ -1923,30 +1927,30 @@ test('SemVer parsing, ordering, and manifest version synchronization', () => {
     version: string
   }
   assert.equal(manifest.version, PLUGIN_VERSION)
-  assert.equal(PLUGIN_VERSION, '0.3.1')
+  assert.equal(PLUGIN_VERSION, '0.3.2')
 
-  assert.deepEqual(parseSemver('v0.3.1'), {
+  assert.deepEqual(parseSemver('v0.3.2'), {
     major: 0,
     minor: 3,
-    patch: 1,
+    patch: 2,
     prerelease: [],
-    normalized: '0.3.1'
+    normalized: '0.3.2'
   })
   assert.equal(parseSemver('not-a-version'), null)
   assert.equal(parseSemver(''), null)
 
-  assert.ok(compareSemver('0.3.2', '0.3.1') > 0)
+  assert.ok(compareSemver('0.3.3', '0.3.2') > 0)
   assert.ok(compareSemver('v0.4.0', '0.3.9') > 0)
   assert.ok(compareSemver('1.0.0', '0.99.99') > 0)
-  assert.ok(compareSemver('0.3.1', '0.3.1-beta.1') > 0)
-  assert.ok(compareSemver('0.3.1-beta.2', '0.3.1-beta.1') > 0)
-  assert.equal(compareSemver('v0.3.1', '0.3.1'), 0)
+  assert.ok(compareSemver('0.3.2', '0.3.2-beta.1') > 0)
+  assert.ok(compareSemver('0.3.2-beta.2', '0.3.2-beta.1') > 0)
+  assert.equal(compareSemver('v0.3.2', '0.3.2'), 0)
 
-  assert.equal(isNewerVersion('v0.3.2', '0.3.1'), true)
-  assert.equal(isNewerVersion('0.3.1', '0.3.1'), false)
-  assert.equal(isNewerVersion('0.3.0', '0.3.1'), false)
-  assert.equal(isNewerVersion('0.3.1-rc.1', '0.3.1'), false)
-  assert.equal(isNewerVersion('invalid', '0.3.1'), false)
+  assert.equal(isNewerVersion('v0.3.3', '0.3.2'), true)
+  assert.equal(isNewerVersion('0.3.2', '0.3.2'), false)
+  assert.equal(isNewerVersion('0.3.1', '0.3.2'), false)
+  assert.equal(isNewerVersion('0.3.2-rc.1', '0.3.2'), false)
+  assert.equal(isNewerVersion('invalid', '0.3.2'), false)
 })
 
 test('fetchLatestReleaseFromGitHub parses releases/latest, falls back to /tags, and silently degrades on errors', async () => {
@@ -2239,4 +2243,341 @@ test('parseInstalledModelDeckPlugin and switcher.performUpdate distinguish local
   assert.equal(cliApprovalRes.status, 'approval_required')
 
   await worker.deactivate()
+})
+
+test('client-side bot list isolates paired server bots (structured server object, flat markers, and profile-state.db fallback guard)', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-local-guard-'))
+  try {
+    const dbPath = join(tempRoot, 'profile-state.db')
+    const localBotsPayload = JSON.stringify([
+      {
+        id: 'local-1',
+        name: 'laptop-lead',
+        hostId: 'local',
+        folder: 'laptop-lead',
+        launch: { model: 'gemini-4-neon', options: { effort: 'high' } },
+        sidebarOrder: 0
+      },
+      {
+        id: 'local-2',
+        name: 'laptop-design',
+        hostId: 'local',
+        folder: 'laptop-design',
+        launch: { model: 'gpt-6.3-astra', options: { effort: 'medium' } },
+        sidebarOrder: 1
+      },
+      {
+        // Guard: even if a cached record appears in profile-state.db with non-local hostId, it is NOT local
+        id: 'cached-remote-1',
+        name: 'cached-server-bot',
+        hostId: 'Server-Node',
+        folder: 'cached-server-bot',
+        launch: { model: 'gemini-4-neon', options: { effort: 'medium' } },
+        sidebarOrder: 2
+      }
+    ])
+
+    execFileSync(resolveSqliteBin(), [
+      dbPath,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('bots', '${localBotsPayload.replace(/'/g, "''")}');`
+    ])
+
+    const backend = createOrcaBackend({
+      localMachineName: 'Laptop-Client',
+      profileDbPath: dbPath,
+      async runJson(args) {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return {
+            bots: [
+              // True local bots
+              { id: 'local-1', name: 'laptop-lead', agent: 'antigravity', paused: false },
+              { id: 'local-2', name: 'laptop-design', agent: 'codex', paused: false },
+              // Real Orca client payload: paired server bots flattened into result.bots[] with structured server object
+              {
+                id: 'srv-1',
+                name: 'server-architect',
+                agent: 'antigravity',
+                paused: false,
+                server: { name: 'Server-Node', on: 'Server-Node' }
+              },
+              {
+                id: 'srv-2',
+                name: 'server-dev',
+                agent: 'antigravity',
+                paused: false,
+                server: { name: 'Server-Node', on: 'Server-Node' }
+              },
+              // Flat remote markers (`on` and non-local `hostId`)
+              {
+                id: 'srv-3',
+                name: 'edge-runner',
+                agent: 'codex',
+                paused: false,
+                on: 'Edge-Server'
+              },
+              {
+                id: 'srv-4',
+                name: 'hostid-worker',
+                agent: 'antigravity',
+                paused: false,
+                hostId: 'remote-1'
+              },
+              // Cached non-local hostId in local profile-state.db without inline CLI marker
+              {
+                id: 'cached-remote-1',
+                name: 'cached-server-bot',
+                agent: 'antigravity',
+                paused: false
+              },
+              // Completely unmarked remote bot absent from local profile-state.db
+              {
+                id: 'unmarked-remote-1',
+                name: 'mystery-remote-bot',
+                agent: 'antigravity',
+                paused: false
+              }
+            ],
+            unreachable: []
+          }
+        }
+        if (args[0] === 'environment' && args[1] === 'list') {
+          return {
+            environments: [{ id: 'env-server-node', name: 'Server-Node', online: true }]
+          }
+        }
+        if (args[0] === 'host' && args[1] === 'list') {
+          return {
+            hosts: [
+              {
+                kind: 'local',
+                id: 'local',
+                name: 'this machine',
+                machineName: 'Laptop-Client',
+                selector: '--host local'
+              }
+            ]
+          }
+        }
+        if (args[0] === 'agent' && args[1] === 'installed') {
+          return {
+            agents: [
+              { id: 'antigravity', name: 'Antigravity', default: true },
+              { id: 'codex', name: 'Codex', default: false }
+            ]
+          }
+        }
+        if (args[0] === 'agent' && args[1] === 'models') {
+          return {
+            models: [
+              { id: 'gemini-4-neon', label: 'Gemini Neon', isDefault: true, efforts: ['low', 'medium', 'high'] }
+            ]
+          }
+        }
+        if (args[0] === 'account' && args[1] === 'list') {
+          return { rateLimits: {} }
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+      }
+    })
+
+    // 1. listHosts strictly separates local bots from all remote server bots
+    const listed = await backend.listHosts!('zh')
+    assert.deepEqual(
+      listed.localBots.map((b) => b.name),
+      ['laptop-lead', 'laptop-design']
+    )
+    const localHost = listed.hosts.find((h) => h.id === LOCAL_HOST_ID)!
+    assert.equal(localHost.botCount, 2)
+    assert.equal(listed.localBots[0]!.current.model, 'gemini-4-neon')
+    assert.equal(listed.localBots[0]!.current.effort, 'high')
+    assert.equal(listed.localBots[1]!.current.model, 'gpt-6.3-astra')
+
+    // Paired Server-Node must contain server-architect, server-dev, and cached-server-bot (write-only, honest empty current)
+    const serverNode = listed.hosts.find((h) => h.label === 'Server-Node')!
+    assert.ok(serverNode)
+    assert.equal(serverNode.kind, 'remote')
+    assert.equal(serverNode.writable, true)
+    assert.equal(serverNode.environmentSelector, 'env-server-node')
+    const serverBots = listed.remoteBotsByHost[serverNode.id]!
+    assert.deepEqual(
+      serverBots.map((b) => b.name).sort(),
+      ['cached-server-bot', 'server-architect', 'server-dev']
+    )
+    for (const rb of serverBots) {
+      assert.equal(rb.hostKind, 'remote')
+      assert.equal(rb.configReadable, false)
+      assert.deepEqual(rb.current, { agent: '', model: '', effort: '' })
+      assert.equal(rb.todayTokens.status, 'unavailable')
+    }
+
+    // Flat `on: 'Edge-Server'` and `hostId: 'remote-1'` bots routed to their respective remote hosts
+    const edgeHost = listed.hosts.find((h) => h.label === 'Edge-Server')!
+    assert.ok(edgeHost)
+    assert.equal(edgeHost.kind, 'remote')
+    assert.equal(edgeHost.environmentSelector, 'Edge-Server')
+    assert.deepEqual(listed.remoteBotsByHost[edgeHost.id]!.map((b) => b.name), ['edge-runner'])
+
+    const remote1Host = listed.hosts.find((h) => h.label === 'remote-1')!
+    assert.ok(remote1Host)
+    assert.equal(remote1Host.kind, 'remote')
+    assert.deepEqual(listed.remoteBotsByHost[remote1Host.id]!.map((b) => b.name), ['hostid-worker'])
+
+    // Unmarked bot missing from local DB is isolated into a remote host (never leaked into local)
+    const allRemoteNames = Object.values(listed.remoteBotsByHost).flat().map((b) => b.name)
+    assert.ok(allRemoteNames.includes('mystery-remote-bot'))
+    assert.equal(listed.localBots.some((b) => b.name === 'mystery-remote-bot'), false)
+
+    // 2. listBots() also enforces the same isolation
+    const localOnly = await backend.listBots('en')
+    assert.deepEqual(
+      localOnly.bots.map((b) => b.name),
+      ['laptop-lead', 'laptop-design']
+    )
+
+    // 3. Worker getState for local host shows strictly 2 local bots
+    const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+    const worker = await mountWorker(
+      { default: (orca) => activateWithBackend(orca, backend) },
+      { host }
+    )
+    const localState = await worker.request('switcher.getState', { hostId: LOCAL_HOST_ID, locale: 'zh-CN' })
+    assertStrictJsonValue(localState, 'localState')
+    assert.deepEqual(
+      localState.bots.map((b) => b.name),
+      ['laptop-lead', 'laptop-design']
+    )
+    await worker.deactivate()
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('zero local bots with remote server bots keeps local list cleanly at 0 without leaking remote bots', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-zero-local-'))
+  try {
+    // Subcase A: local profile-state.db has an empty `bots` array [] + 1 paired server
+    const emptyArrayDb = join(tempRoot, 'empty-array.db')
+    execFileSync(resolveSqliteBin(), [
+      emptyArrayDb,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('bots', '[]');`
+    ])
+
+    const backendWithPaired = createOrcaBackend({
+      localMachineName: 'Fresh-Laptop',
+      profileDbPath: emptyArrayDb,
+      async runJson(args) {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return {
+            bots: [
+              {
+                id: 'r-1',
+                name: 'remote-planner',
+                agent: 'antigravity',
+                paused: false,
+                server: { name: 'Studio-Server', on: 'Studio-Server' }
+              },
+              {
+                id: 'r-2',
+                name: 'remote-coder',
+                agent: 'codex',
+                paused: false,
+                server: { name: 'Studio-Server', on: 'Studio-Server' }
+              },
+              {
+                // Even an unmarked remote bot gets routed to the sole paired server instead of local
+                id: 'r-3',
+                name: 'remote-ops',
+                agent: 'antigravity',
+                paused: false
+              }
+            ],
+            unreachable: []
+          }
+        }
+        if (args[0] === 'environment' && args[1] === 'list') {
+          return {
+            environments: [{ id: 'studio-srv-id', name: 'Studio-Server', online: true }]
+          }
+        }
+        if (args[0] === 'host' && args[1] === 'list') {
+          return {
+            hosts: [
+              {
+                kind: 'local',
+                id: 'local',
+                name: 'this machine',
+                machineName: 'Fresh-Laptop',
+                selector: '--host local'
+              }
+            ]
+          }
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+      }
+    })
+
+    const resA = await backendWithPaired.listHosts!('en')
+    assert.equal(resA.localBots.length, 0)
+    const localHostA = resA.hosts.find((h) => h.id === LOCAL_HOST_ID)!
+    assert.equal(localHostA.botCount, 0)
+    const studioHost = resA.hosts.find((h) => h.label === 'Studio-Server')!
+    assert.ok(studioHost)
+    assert.equal(studioHost.kind, 'remote')
+    assert.equal(studioHost.writable, true)
+    assert.equal(studioHost.botCount, 3)
+    assert.deepEqual(
+      resA.remoteBotsByHost[studioHost.id]!.map((b) => b.name).sort(),
+      ['remote-coder', 'remote-ops', 'remote-planner']
+    )
+    for (const rb of resA.remoteBotsByHost[studioHost.id]!) {
+      assert.equal(rb.configReadable, false)
+      assert.deepEqual(rb.current, { agent: '', model: '', effort: '' })
+    }
+
+    // Subcase B: brand-new local DB with no `bots` document row at all + unmarked remote bots and no known environment
+    const noRowDb = join(tempRoot, 'no-row.db')
+    execFileSync(resolveSqliteBin(), [
+      noRowDb,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);`
+    ])
+    const backendNoEnv = createOrcaBackend({
+      localMachineName: 'Fresh-Laptop-2',
+      profileDbPath: noRowDb,
+      async runJson(args) {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return {
+            bots: [
+              { id: 'u-1', name: 'unassigned-remote-a', agent: 'antigravity', paused: false },
+              { id: 'u-2', name: 'unassigned-remote-b', agent: 'codex', paused: false }
+            ],
+            unreachable: []
+          }
+        }
+        if (args[0] === 'environment' && args[1] === 'list') {
+          return { environments: [] }
+        }
+        if (args[0] === 'host' && args[1] === 'list') {
+          return { hosts: [] }
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+      }
+    })
+
+    const resB = await backendNoEnv.listHosts!('zh')
+    assert.equal(resB.localBots.length, 0)
+    assert.equal(resB.hosts.find((h) => h.id === LOCAL_HOST_ID)!.botCount, 0)
+    const fallbackRemote = resB.hosts.find((h) => h.id === 'remote:unassigned')!
+    assert.ok(fallbackRemote)
+    assert.equal(fallbackRemote.kind, 'remote')
+    assert.equal(fallbackRemote.writable, false)
+    assert.equal(fallbackRemote.botCount, 2)
+    assert.deepEqual(
+      resB.remoteBotsByHost[fallbackRemote.id]!.map((b) => b.name).sort(),
+      ['unassigned-remote-a', 'unassigned-remote-b']
+    )
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
 })

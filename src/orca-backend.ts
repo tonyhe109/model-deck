@@ -39,6 +39,7 @@ export const LOCAL_HOST_ID = 'local'
 export type ProfileBotLaunch = {
   id?: string
   name?: string
+  hostId?: string
   folder?: string
   folderWorkspaceId?: string
   avatar?: string
@@ -46,6 +47,12 @@ export type ProfileBotLaunch = {
   model: string
   effort: string
   sidebarOrder: number
+}
+
+export type LocalProfileDbSnapshot = {
+  loaded: boolean
+  byId: ReadonlyMap<string, ProfileBotLaunch>
+  byName: ReadonlyMap<string, ProfileBotLaunch>
 }
 
 export type DiscoveredRemoteHost = {
@@ -111,6 +118,7 @@ export type OrcaJsonRunner = (
 export type CreateOrcaBackendOptions = {
   runJson?: OrcaJsonRunner
   localMachineName?: string | null
+  profileDbPath?: string
 }
 
 type ExecResult = { stdout: string; stderr: string }
@@ -496,6 +504,7 @@ export async function readProfileBotLaunchesFromDb(
   dbPath: string = resolveActiveProfileDbPath(),
   locale: UiLocale = 'en'
 ): Promise<{
+  loaded: boolean
   byId: Map<string, ProfileBotLaunch>
   byName: Map<string, ProfileBotLaunch>
   warning?: string
@@ -506,6 +515,7 @@ export async function readProfileBotLaunchesFromDb(
 
   if (!existsSync(dbPath)) {
     return {
+      loaded: false,
       byId,
       byName,
       warning: s.warnMissingProfileDb(dbPath)
@@ -521,16 +531,17 @@ export async function readProfileBotLaunchesFromDb(
     )
     const raw = stdout.trim()
     if (!raw) {
-      return { byId, byName }
+      return { loaded: true, byId, byName }
     }
     const list: unknown = JSON.parse(raw)
     if (!Array.isArray(list)) {
-      return { byId, byName }
+      return { loaded: false, byId, byName }
     }
     for (const item of list) {
       if (!isRecord(item)) continue
       const id = typeof item.id === 'string' ? item.id : undefined
       const name = typeof item.name === 'string' ? item.name : undefined
+      const hostId = typeof item.hostId === 'string' && item.hostId.trim() ? item.hostId.trim() : undefined
       const folder = typeof item.folder === 'string' && item.folder.trim() ? item.folder.trim() : undefined
       const folderWorkspaceId =
         typeof item.folderWorkspaceId === 'string' && item.folderWorkspaceId.trim()
@@ -552,6 +563,7 @@ export async function readProfileBotLaunchesFromDb(
       const entry: ProfileBotLaunch = {
         id,
         name,
+        hostId,
         folder,
         folderWorkspaceId,
         avatar,
@@ -563,10 +575,11 @@ export async function readProfileBotLaunchesFromDb(
       if (id) byId.set(id, entry)
       if (name) byName.set(name, entry)
     }
-    return { byId, byName }
+    return { loaded: true, byId, byName }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     return {
+      loaded: false,
       byId,
       byName,
       warning: s.warnReadProfileDbFailed(msg)
@@ -581,21 +594,111 @@ function extractBotRecords(rawList: unknown): Record<string, unknown>[] {
   )
 }
 
+function isLocalHostToken(value: string): boolean {
+  const lower = value.trim().toLowerCase()
+  return lower === 'local' || lower === 'this machine' || lower === 'this-machine'
+}
+
 function extractInlineRemoteMarker(raw: Record<string, unknown>): {
   selector: string | null
   label: string
   source: HostSource
   writable: boolean
 } | null {
-  const onEnv = cleanStr(raw.environment) || cleanStr(raw.on) || cleanStr(raw.server)
-  if (onEnv && onEnv.toLowerCase() !== 'local') {
+  // 1. Structured paired server object returned by Orca client `orca bot list --json`:
+  //    `{ ..., server: { name: "<display name>", on: "<environment selector>" } }`
+  if (isRecord(raw.server)) {
+    const srv = raw.server
+    const selector =
+      cleanStr(srv.on) ||
+      cleanStr(srv.environmentId) ||
+      cleanStr(srv.environment) ||
+      cleanStr(srv.environmentSelector) ||
+      cleanStr(srv.id) ||
+      cleanStr(srv.name)
+    const label =
+      cleanStr(srv.name) ||
+      cleanStr(srv.machineName) ||
+      cleanStr(srv.label) ||
+      selector
+    if ((selector && !isLocalHostToken(selector)) || (label && !isLocalHostToken(label))) {
+      const effectiveSelector = selector && !isLocalHostToken(selector) ? selector : null
+      return {
+        selector: effectiveSelector,
+        label: label || effectiveSelector || 'Remote',
+        source: 'paired_server',
+        writable: Boolean(effectiveSelector)
+      }
+    }
+  }
+
+  // 2. Structured `environment` object
+  if (isRecord(raw.environment)) {
+    const env = raw.environment
+    const selector =
+      cleanStr(env.on) ||
+      cleanStr(env.selector) ||
+      cleanStr(env.id) ||
+      cleanStr(env.name)
+    const label = cleanStr(env.name) || cleanStr(env.machineName) || cleanStr(env.label) || selector
+    if ((selector && !isLocalHostToken(selector)) || (label && !isLocalHostToken(label))) {
+      const effectiveSelector = selector && !isLocalHostToken(selector) ? selector : null
+      return {
+        selector: effectiveSelector,
+        label: label || effectiveSelector || 'Remote',
+        source: 'paired_server',
+        writable: Boolean(effectiveSelector)
+      }
+    }
+  }
+
+  // 3. Structured `host` object (when kind/id is not local)
+  if (isRecord(raw.host)) {
+    const h = raw.host
+    const kind = cleanStr(h.kind).toLowerCase()
+    const hostId = cleanStr(h.id)
+    if (kind !== 'local' && (!hostId || !isLocalHostToken(hostId))) {
+      const selector =
+        cleanStr(h.on) ||
+        cleanStr(h.environment) ||
+        cleanStr(h.environmentSelector) ||
+        hostId ||
+        cleanStr(h.name)
+      const label = cleanStr(h.name) || cleanStr(h.machineName) || cleanStr(h.label) || selector
+      if (selector || label) {
+        const effectiveSelector = selector && !isLocalHostToken(selector) ? selector : null
+        return {
+          selector: effectiveSelector,
+          label: label || effectiveSelector || 'Remote',
+          source: 'paired_server',
+          writable: Boolean(effectiveSelector)
+        }
+      }
+    }
+  }
+
+  // 4. Flat string remote server/environment fields
+  const onEnv =
+    cleanStr(raw.on) ||
+    cleanStr(raw.environment) ||
+    cleanStr(raw.environmentId) ||
+    cleanStr(raw.environmentSelector) ||
+    cleanStr(raw.server) ||
+    cleanStr(raw.serverId)
+  if (onEnv && !isLocalHostToken(onEnv)) {
     return {
       selector: onEnv,
-      label: cleanStr(raw.serverName) || cleanStr(raw.environmentName) || onEnv,
+      label:
+        cleanStr(raw.serverName) ||
+        cleanStr(raw.environmentName) ||
+        cleanStr(raw.hostName) ||
+        onEnv,
       source: 'paired_server',
       writable: true
     }
   }
+
+  // 5. Connected paired client fields (`onClient` or structured `client`)
   const onClient = cleanStr(raw.onClient)
   if (onClient) {
     return {
@@ -605,13 +708,49 @@ function extractInlineRemoteMarker(raw: Record<string, unknown>): {
       writable: false
     }
   }
-  if (raw.remote === true) {
-    const fallbackLabel = cleanStr(raw.hostName) || cleanStr(raw.host) || 'Remote'
+  if (isRecord(raw.client)) {
+    const clientId = cleanStr(raw.client.onClient) || cleanStr(raw.client.id) || cleanStr(raw.client.name)
+    const clientLabel = cleanStr(raw.client.name) || clientId
+    if (clientLabel) {
+      return {
+        selector: null,
+        label: clientLabel,
+        source: 'client',
+        writable: false
+      }
+    }
+  }
+
+  // 6. Non-local hostId / host / location string fields
+  const nonLocalHost = cleanStr(raw.hostId) || cleanStr(raw.host) || cleanStr(raw.location)
+  if (nonLocalHost && !isLocalHostToken(nonLocalHost)) {
+    const selector = cleanStr(raw.environmentSelector) || nonLocalHost
     return {
-      selector: cleanStr(raw.environmentSelector) || null,
+      selector,
+      label:
+        cleanStr(raw.hostName) ||
+        cleanStr(raw.serverName) ||
+        cleanStr(raw.environmentName) ||
+        nonLocalHost,
+      source: 'paired_server',
+      writable: Boolean(selector)
+    }
+  }
+
+  // 7. Explicit boolean remote flags
+  if (raw.remote === true || raw.isRemote === true) {
+    const selector = cleanStr(raw.environmentSelector) || null
+    const fallbackLabel =
+      cleanStr(raw.hostName) ||
+      cleanStr(raw.serverName) ||
+      cleanStr(raw.host) ||
+      selector ||
+      'Remote'
+    return {
+      selector,
       label: fallbackLabel,
       source: 'paired_server',
-      writable: Boolean(cleanStr(raw.environmentSelector))
+      writable: Boolean(selector)
     }
   }
   return null
@@ -638,6 +777,7 @@ export function parseMultiHostDiscovery(params: {
   environmentListResult?: unknown
   hostListResult?: unknown
   localMachineName?: string | null
+  localProfileDb?: LocalProfileDbSnapshot | null
 }): MultiHostDiscoveryResult {
   let detectedLocalName = cleanStr(params.localMachineName)
 
@@ -802,6 +942,7 @@ export function parseMultiHostDiscovery(params: {
   }
 
   // 3. Parse `orca bot list --json`: separate local `bots`, paired servers, unreachable, and `clients`
+  const candidateLocalBots: Record<string, unknown>[] = []
   if (isRecord(params.botListResult)) {
     const rawLocalBots = extractBotRecords(params.botListResult.bots)
     for (const bot of rawLocalBots) {
@@ -809,7 +950,9 @@ export function parseMultiHostDiscovery(params: {
       if (remoteMarker) {
         const hostId = remoteMarker.selector
           ? `env:${remoteMarker.selector}`
-          : `client:${remoteMarker.label}`
+          : remoteMarker.source === 'client'
+            ? `client:${remoteMarker.label}`
+            : `remote:${remoteMarker.label}`
         upsertRemoteHost({
           id: hostId,
           label: remoteMarker.label,
@@ -820,7 +963,7 @@ export function parseMultiHostDiscovery(params: {
           rawBots: [bot]
         })
       } else {
-        localRawBots.push(bot)
+        candidateLocalBots.push(bot)
       }
     }
 
@@ -924,6 +1067,101 @@ export function parseMultiHostDiscovery(params: {
         }
       }
     }
+  }
+
+  // 4. Second-layer local profile-state.db guard:
+  //    When local profile-state.db (`domain = 'bots'`) is successfully read, any bot absent from
+  //    local DB or carrying a non-local `hostId` must NEVER leak into `localRawBots`.
+  const profileDb = params.localProfileDb
+  if (profileDb && profileDb.loaded) {
+    const isAlreadyInRemoteHost = (botId: string, botName: string): boolean => {
+      for (const remote of remoteList) {
+        if (!remote.rawBots) continue
+        for (const rb of remote.rawBots) {
+          const rbId = cleanStr(rb.id)
+          const rbName = cleanStr(rb.name)
+          if ((botId && rbId === botId) || (botName && rbName === botName)) {
+            return true
+          }
+        }
+      }
+      return false
+    }
+
+    for (const bot of candidateLocalBots) {
+      const botId = cleanStr(bot.id)
+      const botName = cleanStr(bot.name)
+      const dbEntry =
+        (botId ? profileDb.byId.get(botId) : undefined) ??
+        (botName ? profileDb.byName.get(botName) : undefined)
+      const dbHostId = cleanStr(dbEntry?.hostId)
+      const isConfirmedLocal = Boolean(dbEntry) && (!dbHostId || isLocalHostToken(dbHostId))
+
+      if (isConfirmedLocal) {
+        localRawBots.push(bot)
+        continue
+      }
+
+      if (isAlreadyInRemoteHost(botId, botName)) {
+        continue
+      }
+
+      if (dbHostId && !isLocalHostToken(dbHostId)) {
+        const matched = findRemoteEntry([dbHostId])
+        if (matched) {
+          upsertRemoteHost({
+            id: matched.summary.id,
+            label: matched.summary.label,
+            environmentSelector: matched.summary.environmentSelector,
+            source: matched.summary.source,
+            online: matched.summary.online,
+            writable: matched.summary.writable,
+            rawBots: [bot]
+          })
+        } else {
+          upsertRemoteHost({
+            id: `env:${dbHostId}`,
+            label: dbHostId,
+            environmentSelector: dbHostId,
+            source: 'paired_server',
+            online: true,
+            writable: true,
+            rawBots: [bot]
+          })
+        }
+        continue
+      }
+
+      const pairedServers = remoteList.filter(
+        (r) =>
+          (r.summary.source === 'environment' || r.summary.source === 'paired_server') &&
+          r.summary.id !== 'remote:unassigned'
+      )
+      if (pairedServers.length === 1) {
+        const target = pairedServers[0]!
+        upsertRemoteHost({
+          id: target.summary.id,
+          label: target.summary.label,
+          environmentSelector: target.summary.environmentSelector,
+          source: target.summary.source,
+          online: target.summary.online,
+          writable: target.summary.writable,
+          rawBots: [bot]
+        })
+      } else {
+        upsertRemoteHost({
+          id: 'remote:unassigned',
+          label: 'Remote Server',
+          environmentSelector: null,
+          source: 'paired_server',
+          online: true,
+          writable: false,
+          rawBots: [bot]
+        })
+      }
+    }
+  } else {
+    localRawBots.push(...candidateLocalBots)
   }
 
   const localHost: HostSummary = {
@@ -1228,13 +1466,15 @@ export function buildAgentModelsArgs(
 
 export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBackend {
   const execOrcaJson: OrcaJsonRunner = options?.runJson ?? runOrcaJson
+  const resolveDbPath = () => options?.profileDbPath ?? resolveActiveProfileDbPath()
 
   async function enrichLocalBots(
     rawLocalBots: Record<string, unknown>[],
-    locale: UiLocale
+    locale: UiLocale,
+    preloadedDb?: Awaited<ReturnType<typeof readProfileBotLaunchesFromDb>>
   ): Promise<{ bots: BotInfo[]; warnings: string[] }> {
     const warnings: string[] = []
-    const dbLaunches = await readProfileBotLaunchesFromDb(resolveActiveProfileDbPath(), locale)
+    const dbLaunches = preloadedDb ?? (await readProfileBotLaunchesFromDb(resolveDbPath(), locale))
     if (dbLaunches.warning) warnings.push(dbLaunches.warning)
 
     const attributionInputs: BotAttributionInput[] = rawLocalBots.map((raw) => {
@@ -1405,30 +1645,36 @@ export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBacke
     },
 
     async listBots(locale: UiLocale = 'en') {
-      const cliResult = await execOrcaJson(['bot', 'list', '--json'], 15000, locale)
+      const [cliResult, dbLaunches] = await Promise.all([
+        execOrcaJson(['bot', 'list', '--json'], 15000, locale),
+        readProfileBotLaunchesFromDb(resolveDbPath(), locale)
+      ])
       const discovered = parseMultiHostDiscovery({
         botListResult: cliResult,
-        localMachineName: options?.localMachineName
+        localMachineName: options?.localMachineName,
+        localProfileDb: dbLaunches
       })
-      return enrichLocalBots(discovered.localRawBots, locale)
+      return enrichLocalBots(discovered.localRawBots, locale, dbLaunches)
     },
 
     async listHosts(locale: UiLocale = 'en') {
-      const [botListResult, environmentListResult, hostListResult] = await Promise.all([
+      const [botListResult, environmentListResult, hostListResult, dbLaunches] = await Promise.all([
         execOrcaJson(['bot', 'list', '--json'], 15000, locale),
         execOrcaJson(['environment', 'list', '--json'], 8000, locale).catch(() => null),
-        execOrcaJson(['host', 'list', '--json'], 8000, locale).catch(() => null)
+        execOrcaJson(['host', 'list', '--json'], 8000, locale).catch(() => null),
+        readProfileBotLaunchesFromDb(resolveDbPath(), locale)
       ])
 
       const discovered = parseMultiHostDiscovery({
         botListResult,
         environmentListResult,
         hostListResult,
-        localMachineName: options?.localMachineName
+        localMachineName: options?.localMachineName,
+        localProfileDb: dbLaunches
       })
 
       const [localEnriched, remoteSettled] = await Promise.all([
-        enrichLocalBots(discovered.localRawBots, locale),
+        enrichLocalBots(discovered.localRawBots, locale, dbLaunches),
         Promise.all(
           discovered.remoteHosts.map(async (remote) => {
             if (remote.summary.environmentSelector) {

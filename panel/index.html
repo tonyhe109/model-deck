@@ -1236,7 +1236,7 @@ dialog::backdrop {
   const BOT_CARD_OPEN_DELAY_MS = 380;
   const BOT_CARD_CLOSE_DELAY_MS = 150;
   const LOCAL_HOST_ID = 'local';
-  const FALLBACK_VERSION = '0.3.1';
+  const FALLBACK_VERSION = '0.3.2';
   const FALLBACK_RELEASES_URL = 'https://github.com/tonyhe109/model-deck/releases';
 
   /* ========= Lucide & Brand SVG Helpers ========= */
@@ -2425,10 +2425,26 @@ dialog::backdrop {
       </div>`;
     }).join('');
 
+    const remoteHosts = (appState.hosts || []).filter((h) => h.kind === 'remote');
+    const firstRemoteWithBots = remoteHosts.find((h) => h.botCount > 0) || remoteHosts[0] || null;
     const emptyHtml = !visibleBots.length
       ? `<div class="empty">
-          <span>${esc(loading ? t('正在读取 Bot 列表…', 'Loading bots…') : bots.length === 0 ? (local ? t('未检测到本机 Bot', 'No local bots detected') : t('该远端主机暂无 Bot', 'No bots on this remote host')) : t('没有符合条件的 Bot', 'No matching bots'))}</span>
-          ${bots.length > 0 ? `<button type="button" data-action="clear-filters">${esc(t('查看全部', 'Show all'))}</button>` : ''}
+          <span>${esc(
+            loading
+              ? t('正在读取 Bot 列表…', 'Loading bots…')
+              : bots.length === 0
+                ? (local
+                  ? (firstRemoteWithBots
+                    ? t('本机暂无 Bot，可切换至远端主机管理', 'No local bots yet. Switch to a remote host to manage its bots.')
+                    : t('未检测到本机 Bot', 'No local bots detected'))
+                  : t('该远端主机暂无 Bot', 'No bots on this remote host'))
+                : t('没有符合条件的 Bot', 'No matching bots')
+          )}</span>
+          ${bots.length > 0
+            ? `<button type="button" data-action="clear-filters">${esc(t('查看全部', 'Show all'))}</button>`
+            : (!loading && local && firstRemoteWithBots
+              ? `<button type="button" data-action="select-host" data-host-id="${esc(firstRemoteWithBots.id)}">${esc(t(`切换至 ${firstRemoteWithBots.label}`, `Switch to ${firstRemoteWithBots.label}`))}</button>`
+              : '')}
         </div>`
       : '';
 
