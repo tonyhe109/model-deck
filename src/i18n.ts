@@ -211,7 +211,17 @@ export function getWorkerStrings(locale: UiLocale) {
         `ModelDeck 已刷新：同步 ${botCount} 个 Bot 与 ${engineCount} 个引擎目录及实时配额`,
       cmdNoSavedPresets: '尚未保存任何方案，已打开 ModelDeck 面板，可点击「+ 存为方案」创建个人预设。',
       cmdChoosePresetInPanel: (names: string[]) =>
-        `已打开 ModelDeck 面板预览并切换已保存方案（当前共 ${names.length} 个：${names.join('、')}）。`
+        `已打开 ModelDeck 面板预览并切换已保存方案（当前共 ${names.length} 个：${names.join('、')}）。`,
+      updateLocalHint: (latestVersion: string | null) =>
+        latestVersion
+          ? `当前为本地目录安装版，远端已有新版 v${latestVersion}`
+          : '当前为本地目录安装版，不会触发插件市场自动更新',
+      updateApprovalRequired: '新版需确认权限，请前往 Settings → Plugins 点击更新批准',
+      updateSucceeded: (version: string | null) =>
+        version ? `已更新至 v${version}，正在刷新…` : '已更新至最新版本，正在刷新…',
+      updateAlreadyLatest: '当前已是最新版本',
+      updateUnknownInstall: '未能识别当前安装方式，请前往 Settings → Plugins 手动更新',
+      updateFailed: (msg: string) => `更新未能完成：${msg}`
     }
   }
 
@@ -281,6 +291,17 @@ export function getWorkerStrings(locale: UiLocale) {
       `ModelDeck refreshed: ${botCount} ${botCount === 1 ? 'bot' : 'bots'} and ${engineCount} ${engineCount === 1 ? 'engine' : 'engines'} synced`,
     cmdNoSavedPresets: 'No saved presets yet. Opened ModelDeck so you can save your first preset with "+ Save Preset".',
     cmdChoosePresetInPanel: (names: string[]) =>
-      `Opened ModelDeck to preview and apply a saved preset (${names.length} saved: ${names.join(', ')}).`
+      `Opened ModelDeck to preview and apply a saved preset (${names.length} saved: ${names.join(', ')}).`,
+    updateLocalHint: (latestVersion: string | null) =>
+      latestVersion
+        ? `Installed from a local directory. v${latestVersion} is available on GitHub.`
+        : 'Installed from a local directory; marketplace auto-update is disabled.',
+    updateApprovalRequired:
+      'The new version requires permission approval. Open Settings → Plugins and click Update to approve.',
+    updateSucceeded: (version: string | null) =>
+      version ? `Updated to v${version}. Refreshing…` : 'Updated to the latest version. Refreshing…',
+    updateAlreadyLatest: 'Already up to date',
+    updateUnknownInstall: 'Could not detect install source. Please update from Settings → Plugins.',
+    updateFailed: (msg: string) => `Update failed: ${msg}`
   }
 }

@@ -49,6 +49,19 @@ import {
   summarizeStatusBar
 } from './presets.ts'
 import type { BotConfig, BotInfo, EngineCatalogEntry, EngineUsage, HostSummary } from './protocol.ts'
+import {
+  compareSemver,
+  fetchLatestReleaseFromGitHub,
+  isNewerVersion,
+  isUpdateCacheFresh,
+  parseInstalledModelDeckPlugin,
+  parseSemver,
+  PLUGIN_VERSION,
+  UPDATE_CACHE_STORAGE_KEY,
+  UPDATE_CHECK_TTL_MS,
+  type RemoteReleaseInfo,
+  type UpdateFetchLike
+} from './update-checker.ts'
 import { activateWithBackend, toStrictJson } from './worker.ts'
 
 function assertStrictJsonValue(value: unknown, path = 'root'): void {
@@ -1249,16 +1262,26 @@ test('collectBotTodayTokens aggregates AGY + Codex per bot from read-only SQLite
   }
 })
 
-test('panel HTML implements ModelDeck v0.3.0 indigo design, host selector, quota strip, grouped model filter, token sorting, 4-dot effort scale, and 380ms/150ms buffered quick card', () => {
+test('panel HTML implements ModelDeck v0.3.1 indigo design, version update badge, host selector, quota strip, grouped model filter, token sorting, 4-dot effort scale, and 380ms/150ms buffered quick card', () => {
   const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
   const manifest = JSON.parse(readFileSync(join(process.cwd(), 'orca-plugin.json'), 'utf8'))
 
-  // Manifest version & unchanged capabilities
-  assert.equal(manifest.version, '0.3.0')
+  // Manifest version, marketplace media, & unchanged capabilities
+  assert.equal(manifest.version, '0.3.1')
+  assert.equal(manifest.cover?.path, 'assets/preview.png')
+  assert.equal(manifest.screenshots?.[0]?.path, 'assets/screenshot-filter.png')
   assert.deepEqual(
     manifest.capabilities.map((c: { kind: string }) => c.kind),
     ['storage:own', 'notifications:show']
   )
+
+  // Version badge, update pill, and update popover RPC hooks
+  assert.match(html, /class="verTag"/)
+  assert.match(html, /class="verUp"/)
+  assert.match(html, /data-action="open-update-pop"/)
+  assert.match(html, /data-action="perform-update"/)
+  assert.match(html, /switcher\.checkUpdate/)
+  assert.match(html, /switcher\.performUpdate/)
 
   // Indigo/Violet palette + light & dark theme support
   assert.match(html, /--accent:\s*#5849d9/)
@@ -1875,7 +1898,8 @@ test('tracked plugin source files contain zero personal identifiers or local use
     'src/model-display.ts',
     'src/orca-backend.ts',
     'src/worker.ts',
-    'src/bot-tokens.ts'
+    'src/bot-tokens.ts',
+    'src/update-checker.ts'
   ]
   // Build pattern dynamically so this test file itself stays clean
   const forbidden = new RegExp(
@@ -1892,4 +1916,327 @@ test('tracked plugin source files contain zero personal identifiers or local use
     const content = readFileSync(join(process.cwd(), relPath), 'utf8')
     assert.equal(forbidden.test(content), false, `Sanitization check failed on ${relPath}`)
   }
+})
+
+test('SemVer parsing, ordering, and manifest version synchronization', () => {
+  const manifest = JSON.parse(readFileSync(join(process.cwd(), 'orca-plugin.json'), 'utf8')) as {
+    version: string
+  }
+  assert.equal(manifest.version, PLUGIN_VERSION)
+  assert.equal(PLUGIN_VERSION, '0.3.1')
+
+  assert.deepEqual(parseSemver('v0.3.1'), {
+    major: 0,
+    minor: 3,
+    patch: 1,
+    prerelease: [],
+    normalized: '0.3.1'
+  })
+  assert.equal(parseSemver('not-a-version'), null)
+  assert.equal(parseSemver(''), null)
+
+  assert.ok(compareSemver('0.3.2', '0.3.1') > 0)
+  assert.ok(compareSemver('v0.4.0', '0.3.9') > 0)
+  assert.ok(compareSemver('1.0.0', '0.99.99') > 0)
+  assert.ok(compareSemver('0.3.1', '0.3.1-beta.1') > 0)
+  assert.ok(compareSemver('0.3.1-beta.2', '0.3.1-beta.1') > 0)
+  assert.equal(compareSemver('v0.3.1', '0.3.1'), 0)
+
+  assert.equal(isNewerVersion('v0.3.2', '0.3.1'), true)
+  assert.equal(isNewerVersion('0.3.1', '0.3.1'), false)
+  assert.equal(isNewerVersion('0.3.0', '0.3.1'), false)
+  assert.equal(isNewerVersion('0.3.1-rc.1', '0.3.1'), false)
+  assert.equal(isNewerVersion('invalid', '0.3.1'), false)
+})
+
+test('fetchLatestReleaseFromGitHub parses releases/latest, falls back to /tags, and silently degrades on errors', async () => {
+  // 1. /releases/latest succeeds
+  const okFetch: UpdateFetchLike = async (url) => {
+    assert.ok(url.includes('/releases/latest'))
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          tag_name: 'v0.4.0',
+          html_url: 'https://github.com/tonyhe109/model-deck/releases/tag/v0.4.0',
+          body: '## Highlights\n- Faster sync\n- New quota bar'
+        }
+      }
+    }
+  }
+  const rel = await fetchLatestReleaseFromGitHub({ fetchFn: okFetch, timeoutMs: 2000 })
+  assert.ok(rel)
+  assert.equal(rel!.latestVersion, '0.4.0')
+  assert.equal(rel!.source, 'release')
+  assert.equal(rel!.releaseUrl, 'https://github.com/tonyhe109/model-deck/releases/tag/v0.4.0')
+  assert.ok(rel!.releaseNotes && rel!.releaseNotes.includes('Faster sync'))
+
+  // 2. /releases/latest returns 404 -> falls back to /tags and picks highest SemVer tag
+  const seenUrls: string[] = []
+  const fallbackFetch: UpdateFetchLike = async (url) => {
+    seenUrls.push(url)
+    if (url.includes('/releases/latest')) {
+      return { ok: false, status: 404, async json() { return { message: 'Not Found' } } }
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return [
+          { name: 'v0.2.0' },
+          { name: 'experimental' },
+          { name: 'v0.3.5' },
+          { name: 'v0.3.5-beta.1' },
+          { name: 'v0.3.1' }
+        ]
+      }
+    }
+  }
+  const fromTags = await fetchLatestReleaseFromGitHub({ fetchFn: fallbackFetch, timeoutMs: 2000 })
+  assert.equal(seenUrls.length, 2)
+  assert.ok(fromTags)
+  assert.equal(fromTags!.latestVersion, '0.3.5')
+  assert.equal(fromTags!.source, 'tags')
+  assert.equal(fromTags!.releaseUrl, 'https://github.com/tonyhe109/model-deck/releases/tag/v0.3.5')
+
+  // 3. Rate limit (403), offline network throw, and timeout -> all return null silently
+  const rateLimited = await fetchLatestReleaseFromGitHub({
+    fetchFn: async () => ({ ok: false, status: 403, async json() { return {} } }),
+    timeoutMs: 500
+  })
+  assert.equal(rateLimited, null)
+
+  const offline = await fetchLatestReleaseFromGitHub({
+    fetchFn: async () => {
+      throw new Error('ENOTFOUND api.github.com')
+    },
+    timeoutMs: 500
+  })
+  assert.equal(offline, null)
+
+  const timedOut = await fetchLatestReleaseFromGitHub({
+    fetchFn: async (_url, init) =>
+      new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))
+      }),
+    timeoutMs: 30
+  })
+  assert.equal(timedOut, null)
+})
+
+test('worker update checker enforces 12-hour storage:own throttle cache and silent offline degradation', async () => {
+  let fakeNow = 1_700_000_000_000
+  let fetchCount = 0
+  let nextRelease: RemoteReleaseInfo | null = {
+    latestVersion: '0.4.0',
+    releaseNotes: '• Version badge and one-click update',
+    releaseUrl: 'https://github.com/tonyhe109/model-deck/releases/tag/v0.4.0',
+    source: 'release'
+  }
+
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const backend: OrcaBackend = {
+    async listBots() {
+      return { bots: createSampleBots(), warnings: [] }
+    },
+    async listCatalog() {
+      return { engines: createSampleCatalog(), warnings: [] }
+    },
+    async listUsage() {
+      return { usage: {}, warnings: [] }
+    },
+    async setBotConfig() {},
+    async openBotHome() {
+      return { opened: true, mode: 'home_chat' }
+    },
+    async openPanel() {},
+    async detectPluginInstall() {
+      return {
+        pluginKey: 'tonyhe109.model-deck',
+        installKind: 'marketplace',
+        installedVersion: PLUGIN_VERSION
+      }
+    },
+    async fetchLatestRelease() {
+      fetchCount += 1
+      return nextRelease
+    },
+    now() {
+      return fakeNow
+    }
+  }
+
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, backend) },
+    { host }
+  )
+
+  // First non-forced check fetches and caches in storage:own
+  const first = await worker.request('switcher.checkUpdate', { force: false })
+  assertStrictJsonValue(first)
+  assert.equal(fetchCount, 1)
+  assert.equal(first.updateAvailable, true)
+  assert.equal(first.latestVersion, '0.4.0')
+  assert.equal(first.installKind, 'marketplace')
+  assert.equal(first.pluginKey, 'tonyhe109.model-deck')
+  assert.ok(host.data().storage[UPDATE_CACHE_STORAGE_KEY])
+
+  // Within 12h: non-forced check hits cache and does NOT call fetch again
+  fakeNow += 6 * 60 * 60 * 1000
+  assert.equal(isUpdateCacheFresh({ lastCheckedAt: 1_700_000_000_000, latestVersion: '0.4.0', releaseNotes: null, releaseUrl: null }, fakeNow), true)
+  const cached = await worker.request('switcher.checkUpdate', { force: false })
+  assert.equal(fetchCount, 1)
+  assert.equal(cached.latestVersion, '0.4.0')
+
+  // Manual force check bypasses 12h throttle
+  nextRelease = {
+    latestVersion: '0.4.1',
+    releaseNotes: 'Patch release',
+    releaseUrl: 'https://github.com/tonyhe109/model-deck/releases/tag/v0.4.1',
+    source: 'release'
+  }
+  const forced = await worker.request('switcher.checkUpdate', { force: true })
+  assert.equal(fetchCount, 2)
+  assert.equal(forced.latestVersion, '0.4.1')
+
+  // After 12h TTL expires: non-forced check fetches again; offline returns null silently with zero warnings
+  fakeNow += UPDATE_CHECK_TTL_MS + 1000
+  nextRelease = null
+  const afterExpiry = await worker.request('switcher.checkUpdate', { force: false })
+  assert.equal(fetchCount, 3)
+  assert.equal(afterExpiry.latestVersion, '0.4.1') // keeps last known good cache
+
+  const state = await worker.request('switcher.getState', { locale: 'zh-CN' })
+  assertStrictJsonValue(state)
+  assert.deepEqual(state.warnings, [])
+  assert.equal(state.updateInfo.currentVersion, PLUGIN_VERSION)
+
+  await worker.deactivate()
+})
+
+test('parseInstalledModelDeckPlugin and switcher.performUpdate distinguish local vs marketplace and handle approval_required', async () => {
+  // 1. Parse local vs marketplace from orca plugin list --json payloads
+  const localParsed = parseInstalledModelDeckPlugin({
+    plugins: [
+      {
+        pluginKey: 'local.model-deck',
+        version: '0.3.1',
+        status: 'running',
+        source: { kind: 'local-path', reference: '/path/to/model-deck' }
+      }
+    ]
+  })
+  assert.equal(localParsed.pluginKey, 'local.model-deck')
+  assert.equal(localParsed.installKind, 'local')
+
+  const marketParsed = parseInstalledModelDeckPlugin({
+    plugins: [
+      {
+        pluginKey: 'local.model-deck',
+        version: '0.3.0',
+        status: 'idle',
+        source: { kind: 'local-path' }
+      },
+      {
+        pluginKey: 'tonyhe109.model-deck',
+        version: '0.3.1',
+        status: 'running',
+        source: { kind: 'marketplace' }
+      }
+    ]
+  })
+  assert.equal(marketParsed.pluginKey, 'tonyhe109.model-deck')
+  assert.equal(marketParsed.installKind, 'marketplace')
+
+  // 2. Local install MUST NOT call backend.updatePlugin
+  const updateCalls: string[] = []
+  let mode: 'local' | 'market_ok' | 'market_approval' = 'local'
+
+  const host = mockHost({
+    capabilities: ['storage:own', 'notifications:show'],
+    storage: {
+      [UPDATE_CACHE_STORAGE_KEY]: {
+        lastCheckedAt: Date.now(),
+        latestVersion: '0.4.0',
+        releaseNotes: 'New features',
+        releaseUrl: 'https://github.com/tonyhe109/model-deck/releases/tag/v0.4.0'
+      }
+    }
+  })
+
+  const backend: OrcaBackend = {
+    async listBots() {
+      return { bots: createSampleBots(), warnings: [] }
+    },
+    async listCatalog() {
+      return { engines: createSampleCatalog(), warnings: [] }
+    },
+    async listUsage() {
+      return { usage: {}, warnings: [] }
+    },
+    async setBotConfig() {},
+    async openBotHome() {
+      return { opened: true, mode: 'home_chat' }
+    },
+    async openPanel() {},
+    async detectPluginInstall() {
+      if (mode === 'local') {
+        return { pluginKey: 'local.model-deck', installKind: 'local', installedVersion: PLUGIN_VERSION }
+      }
+      return { pluginKey: 'tonyhe109.model-deck', installKind: 'marketplace', installedVersion: PLUGIN_VERSION }
+    },
+    async updatePlugin(pluginKey) {
+      updateCalls.push(pluginKey)
+      if (mode === 'market_approval') {
+        return { status: 'approval_required', version: null, message: 'approval_required' }
+      }
+      return { status: 'updated', version: '0.4.0' }
+    }
+  }
+
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, backend) },
+    { host }
+  )
+
+  const localRes = await worker.request('switcher.performUpdate', { locale: 'zh-CN' })
+  assertStrictJsonValue(localRes)
+  assert.equal(localRes.status, 'local_install')
+  assert.equal(updateCalls.length, 0)
+  assert.ok(localRes.message.includes('本地目录安装版') && localRes.message.includes('v0.4.0'))
+
+  // 3. Marketplace install calls updatePlugin and succeeds
+  mode = 'market_ok'
+  const okRes = await worker.request('switcher.performUpdate', { locale: 'en-US' })
+  assertStrictJsonValue(okRes)
+  assert.equal(okRes.status, 'updated')
+  assert.deepEqual(updateCalls, ['tonyhe109.model-deck'])
+
+  // 4. Approval required (exit 3) returns gentle Settings -> Plugins hint
+  mode = 'market_approval'
+  const approvalZh = await worker.request('switcher.performUpdate', { locale: 'zh-CN' })
+  assert.equal(approvalZh.status, 'approval_required')
+  assert.ok(approvalZh.message.includes('Settings → Plugins'))
+
+  const approvalEn = await worker.request('switcher.performUpdate', { locale: 'en-US' })
+  assert.equal(approvalEn.status, 'approval_required')
+  assert.ok(approvalEn.message.includes('Settings → Plugins'))
+
+  // 5. createOrcaBackend.updatePlugin maps exitCode=3 / approval_required cleanly
+  const approvalBackend = createOrcaBackend({
+    runJson: async () => {
+      const err = new Error('approval_required: new capability requested') as Error & {
+        exitCode?: number
+        code?: string
+      }
+      err.exitCode = 3
+      err.code = 'approval_required'
+      throw err
+    }
+  })
+  const cliApprovalRes = await approvalBackend.updatePlugin!('tonyhe109.model-deck', 'zh')
+  assert.equal(cliApprovalRes.status, 'approval_required')
+
+  await worker.deactivate()
 })

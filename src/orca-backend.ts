@@ -15,6 +15,12 @@ import {
 } from './i18n.ts'
 import { extractOneLineSoulSummary } from './model-display.ts'
 import { sortBots } from './presets.ts'
+import {
+  fetchLatestReleaseFromGitHub,
+  parseInstalledModelDeckPlugin,
+  type PluginInstallInfo,
+  type RemoteReleaseInfo
+} from './update-checker.ts'
 import type {
   BotConfig,
   BotInfo,
@@ -83,6 +89,17 @@ export interface OrcaBackend {
   ): Promise<{ opened: boolean; mode: 'home_chat' | 'new_window' }>
   openPanel(panelId: string): Promise<void>
   readOrcaUiLanguage?(): Promise<string | null>
+  detectPluginInstall?(): Promise<PluginInstallInfo>
+  updatePlugin?(
+    pluginKey: string,
+    locale?: UiLocale
+  ): Promise<{
+    status: 'updated' | 'up_to_date' | 'approval_required' | 'error'
+    version: string | null
+    message?: string
+  }>
+  fetchLatestRelease?(): Promise<RemoteReleaseInfo | null>
+  now?(): number
 }
 
 export type OrcaJsonRunner = (
@@ -115,9 +132,14 @@ function execFileAsync(
       (err, stdout, stderr) => {
         if (err) {
           const detail = (stderr || stdout || err.message || 'Unknown error').trim()
-          const wrapped = new Error(detail) as Error & { stdout?: string; stderr?: string }
+          const wrapped = new Error(detail) as Error & {
+            stdout?: string
+            stderr?: string
+            exitCode?: number | string
+          }
           wrapped.stdout = stdout
           wrapped.stderr = stderr
+          wrapped.exitCode = err.code
           reject(wrapped)
           return
         }
@@ -1526,20 +1548,106 @@ export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBacke
       let pluginKey = 'local.model-deck'
       try {
         const res = await execOrcaJson(['plugin', 'list', '--json'], 10000)
-        const plugins = isRecord(res) && Array.isArray(res.plugins) ? res.plugins : []
-        const found = plugins.find(
-          (p) =>
-            isRecord(p) &&
-            typeof p.pluginKey === 'string' &&
-            (p.pluginKey === 'local.model-deck' || p.pluginKey.endsWith('.model-deck'))
-        )
-        if (isRecord(found) && typeof found.pluginKey === 'string') {
-          pluginKey = found.pluginKey
+        const installed = parseInstalledModelDeckPlugin(res)
+        if (installed.pluginKey) {
+          pluginKey = installed.pluginKey
         }
       } catch {
         // Fallback to local.model-deck
       }
       await execOrcaJson(['plugin', 'open', pluginKey, '--panel', panelId, '--json'], 10000)
+    },
+
+    async detectPluginInstall() {
+      try {
+        const res = await execOrcaJson(['plugin', 'list', '--json'], 10000)
+        return parseInstalledModelDeckPlugin(res)
+      } catch {
+        return { pluginKey: null, installKind: 'unknown', installedVersion: null }
+      }
+    },
+
+    async updatePlugin(pluginKey, locale = 'en') {
+      if (options?.runJson) {
+        try {
+          const result = await options.runJson(['plugin', 'update', pluginKey, '--json'], 60000, locale)
+          const rec = isRecord(result) ? result : null
+          const nextVer =
+            rec && typeof rec.version === 'string' && rec.version.trim()
+              ? rec.version.trim()
+              : rec && typeof rec.toVersion === 'string' && rec.toVersion.trim()
+                ? rec.toVersion.trim()
+                : null
+          if (rec && (rec.updated === false || rec.alreadyUpToDate === true)) {
+            return { status: 'up_to_date', version: nextVer }
+          }
+          return { status: 'updated', version: nextVer }
+        } catch (error) {
+          const err = error as Error & { code?: string; exitCode?: number | string }
+          const code = typeof err.code === 'string' ? err.code : ''
+          const msg = err instanceof Error ? err.message : String(error)
+          if (
+            err.exitCode === 3 ||
+            code === 'approval_required' ||
+            code === 'approval_stale' ||
+            /approval_required|approval_stale/i.test(msg)
+          ) {
+            return { status: 'approval_required', version: null, message: msg }
+          }
+          return { status: 'error', version: null, message: msg }
+        }
+      }
+
+      const bin = resolveOrcaBin()
+      try {
+        const { stdout } = await execFileAsync(bin, ['plugin', 'update', pluginKey, '--json'], 60000)
+        const parsed = parseJsonResponse(stdout, locale)
+        const rec = isRecord(parsed.result) ? parsed.result : null
+        const nextVer =
+          rec && typeof rec.version === 'string' && rec.version.trim()
+            ? rec.version.trim()
+            : rec && typeof rec.toVersion === 'string' && rec.toVersion.trim()
+              ? rec.toVersion.trim()
+              : null
+        if (rec && (rec.updated === false || rec.alreadyUpToDate === true)) {
+          return { status: 'up_to_date', version: nextVer }
+        }
+        return { status: 'updated', version: nextVer }
+      } catch (error) {
+        const err = error as Error & {
+          stdout?: string
+          stderr?: string
+          exitCode?: number | string
+        }
+        const maybeJson = (err.stdout || err.stderr || '').trim()
+        let errCode = ''
+        let errMsg = err instanceof Error ? err.message : String(error)
+        if (maybeJson.startsWith('{')) {
+          try {
+            const parsed: unknown = JSON.parse(maybeJson)
+            if (isRecord(parsed) && isRecord(parsed.error)) {
+              if (typeof parsed.error.code === 'string') errCode = parsed.error.code
+              if (typeof parsed.error.message === 'string' && parsed.error.message.trim()) {
+                errMsg = parsed.error.message.trim()
+              }
+            }
+          } catch {
+            // Keep raw message.
+          }
+        }
+        if (
+          err.exitCode === 3 ||
+          errCode === 'approval_required' ||
+          errCode === 'approval_stale'
+        ) {
+          return { status: 'approval_required', version: null, message: errMsg }
+        }
+        return { status: 'error', version: null, message: errMsg }
+      }
+    },
+
+    async fetchLatestRelease() {
+      return fetchLatestReleaseFromGitHub()
     }
   }
 }

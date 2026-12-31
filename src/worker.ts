@@ -18,6 +18,16 @@ import {
   sameBotConfig,
   summarizeStatusBar
 } from './presets.ts'
+import {
+  buildUpdateInfo,
+  isNewerVersion,
+  isUpdateCacheFresh,
+  normalizeStoredUpdateCache,
+  PLUGIN_VERSION,
+  UPDATE_CACHE_STORAGE_KEY,
+  type PluginInstallInfo,
+  type StoredUpdateCache
+} from './update-checker.ts'
 import type {
   BotConfig,
   BotInfo,
@@ -28,7 +38,9 @@ import type {
   RemoteAppliedRecord,
   SwitchItemResult,
   SwitchSummary,
-  SwitcherState
+  SwitcherState,
+  UpdateActionResult,
+  UpdateInfo
 } from './protocol.ts'
 
 const STATUS_BAR_ITEM_ID = 'model-deck-status'
@@ -131,6 +143,202 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
   >()
   let cachedUsage: Record<string, EngineUsage> | null = null
   let cachedFrameLocale: string | null = null
+  let cachedInstallInfo: PluginInstallInfo | null = null
+  let inFlightUpdateCheck: Promise<UpdateInfo> | null = null
+
+  function getNow(): number {
+    return typeof backend.now === 'function' ? backend.now() : Date.now()
+  }
+
+  async function loadUpdateCache(): Promise<StoredUpdateCache | null> {
+    try {
+      const raw = await orca.storage.get(UPDATE_CACHE_STORAGE_KEY)
+      return normalizeStoredUpdateCache(raw)
+    } catch {
+      return null
+    }
+  }
+
+  async function saveUpdateCache(cache: StoredUpdateCache): Promise<void> {
+    try {
+      await orca.storage.set(UPDATE_CACHE_STORAGE_KEY, cache as unknown as JsonValue)
+    } catch {
+      // Ignore storage write failures silently.
+    }
+  }
+
+  async function resolveInstallInfo(forceRefresh = false): Promise<PluginInstallInfo> {
+    if (!forceRefresh && cachedInstallInfo) {
+      return cachedInstallInfo
+    }
+    if (typeof backend.detectPluginInstall === 'function') {
+      try {
+        cachedInstallInfo = await backend.detectPluginInstall()
+        return cachedInstallInfo
+      } catch {
+        // Degrade silently.
+      }
+    }
+    cachedInstallInfo = {
+      pluginKey: 'local.model-deck',
+      installKind: 'local',
+      installedVersion: PLUGIN_VERSION
+    }
+    return cachedInstallInfo
+  }
+
+  async function getCachedUpdateInfo(): Promise<{
+    info: UpdateInfo
+    cache: StoredUpdateCache | null
+  }> {
+    const [cache, installInfo] = await Promise.all([loadUpdateCache(), resolveInstallInfo(false)])
+    return {
+      info: buildUpdateInfo({ currentVersion: PLUGIN_VERSION, cache, installInfo }),
+      cache
+    }
+  }
+
+  async function checkForUpdates(options?: { force?: boolean; pushEvent?: boolean }): Promise<UpdateInfo> {
+    const force = Boolean(options?.force)
+    const [existingCache, installInfo] = await Promise.all([
+      loadUpdateCache(),
+      resolveInstallInfo(force)
+    ])
+    const now = getNow()
+
+    if (!force && isUpdateCacheFresh(existingCache, now)) {
+      return buildUpdateInfo({ currentVersion: PLUGIN_VERSION, cache: existingCache, installInfo })
+    }
+
+    if (inFlightUpdateCheck && !force) {
+      return inFlightUpdateCheck
+    }
+
+    const run = (async (): Promise<UpdateInfo> => {
+      let nextCache: StoredUpdateCache | null = existingCache
+      if (typeof backend.fetchLatestRelease === 'function') {
+        try {
+          const remote = await backend.fetchLatestRelease()
+          if (remote) {
+            nextCache = {
+              lastCheckedAt: getNow(),
+              latestVersion: remote.latestVersion,
+              releaseNotes: remote.releaseNotes,
+              releaseUrl: remote.releaseUrl
+            }
+            await saveUpdateCache(nextCache)
+          } else if (!force) {
+            // Silently record check timestamp so offline hosts don't retry every open within 12h.
+            nextCache = {
+              lastCheckedAt: getNow(),
+              latestVersion: existingCache?.latestVersion ?? null,
+              releaseNotes: existingCache?.releaseNotes ?? null,
+              releaseUrl: existingCache?.releaseUrl ?? null
+            }
+            await saveUpdateCache(nextCache)
+          }
+        } catch {
+          // Completely silent on any unexpected error.
+        }
+      }
+
+      const info = buildUpdateInfo({
+        currentVersion: PLUGIN_VERSION,
+        cache: nextCache,
+        installInfo
+      })
+      if (options?.pushEvent) {
+        try {
+          orca.panels.post('switcher.updateInfo', toStrictJson(info))
+        } catch {
+          // Ignore panel broadcast errors.
+        }
+      }
+      return info
+    })()
+
+    if (!force) {
+      inFlightUpdateCheck = run.finally(() => {
+        inFlightUpdateCheck = null
+      })
+      return inFlightUpdateCheck
+    }
+    return run
+  }
+
+  async function performPluginUpdate(frameLocale?: string | null): Promise<UpdateActionResult> {
+    const { resolved } = await resolveCurrentLocale(frameLocale)
+    const s = getWorkerStrings(resolved.locale)
+    const [cache, installInfo] = await Promise.all([loadUpdateCache(), resolveInstallInfo(true)])
+    const latestVersion = cache?.latestVersion ?? null
+
+    if (installInfo.installKind === 'local') {
+      return {
+        status: 'local_install',
+        pluginKey: installInfo.pluginKey,
+        currentVersion: PLUGIN_VERSION,
+        latestVersion,
+        message: s.updateLocalHint(isNewerVersion(latestVersion, PLUGIN_VERSION) ? latestVersion : null)
+      }
+    }
+
+    if (!installInfo.pluginKey || installInfo.installKind === 'unknown') {
+      return {
+        status: 'error',
+        pluginKey: installInfo.pluginKey,
+        currentVersion: PLUGIN_VERSION,
+        latestVersion,
+        message: s.updateUnknownInstall
+      }
+    }
+
+    if (typeof backend.updatePlugin !== 'function') {
+      return {
+        status: 'error',
+        pluginKey: installInfo.pluginKey,
+        currentVersion: PLUGIN_VERSION,
+        latestVersion,
+        message: s.updateUnknownInstall
+      }
+    }
+
+    const res = await backend.updatePlugin(installInfo.pluginKey, resolved.locale)
+    if (res.status === 'updated') {
+      cachedInstallInfo = null
+      return {
+        status: 'updated',
+        pluginKey: installInfo.pluginKey,
+        currentVersion: PLUGIN_VERSION,
+        latestVersion: res.version ?? latestVersion,
+        message: s.updateSucceeded(res.version ?? latestVersion)
+      }
+    }
+    if (res.status === 'up_to_date') {
+      return {
+        status: 'up_to_date',
+        pluginKey: installInfo.pluginKey,
+        currentVersion: PLUGIN_VERSION,
+        latestVersion: res.version ?? latestVersion,
+        message: s.updateAlreadyLatest
+      }
+    }
+    if (res.status === 'approval_required') {
+      return {
+        status: 'approval_required',
+        pluginKey: installInfo.pluginKey,
+        currentVersion: PLUGIN_VERSION,
+        latestVersion,
+        message: s.updateApprovalRequired
+      }
+    }
+    return {
+      status: 'error',
+      pluginKey: installInfo.pluginKey,
+      currentVersion: PLUGIN_VERSION,
+      latestVersion,
+      message: s.updateFailed(res.message || s.errCliFailed)
+    }
+  }
 
   function logDegradedEngines(engines: readonly EngineCatalogEntry[]): void {
     for (const eng of engines) {
@@ -328,11 +536,17 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
         ? options.hostId.trim()
         : LOCAL_HOST_ID
 
-    const [hostsBundle, allPresets, remoteApplied] = await Promise.all([
+    const [hostsBundle, allPresets, remoteApplied, updateBundle] = await Promise.all([
       fetchHostsAndBots(locale),
       loadAllPresets(),
-      loadRemoteApplied()
+      loadRemoteApplied(),
+      getCachedUpdateInfo()
     ])
+
+    // Fire-and-forget background update check when cache is stale (never blocks UI, never warns).
+    if (!isUpdateCacheFresh(updateBundle.cache, getNow())) {
+      void checkForUpdates({ force: false, pushEvent: true })
+    }
 
     const activeHost =
       hostsBundle.hosts.find((h) => h.id === requestedHostId) ??
@@ -383,6 +597,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       locale,
       localeSource: resolved.source,
       orcaUiLanguage,
+      updateInfo: updateBundle.info,
       refreshedAt: Date.now()
     }
 
@@ -729,6 +944,19 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       mode: res.mode,
       botName
     })
+  })
+
+  orca.panels.handle('switcher.checkUpdate', async (input) => {
+    const info = await checkForUpdates({
+      force: Boolean(input?.force),
+      pushEvent: true
+    })
+    return toStrictJson(info)
+  })
+
+  orca.panels.handle('switcher.performUpdate', async (input) => {
+    const result = await performPluginUpdate(input?.locale)
+    return toStrictJson(result)
   })
 
   // Command palette commands

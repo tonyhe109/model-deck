@@ -1,94 +1,103 @@
-# ModelDeck
+<div align="center">
+  <img src="assets/icon.png" alt="ModelDeck icon" width="80" height="80" />
+  <h1>ModelDeck</h1>
+  <p><strong>Multi-host AI model console, live segmented quota strip &amp; hybrid preset deck for all your Orca bots.</strong></p>
 
-**Multi-host AI model deck, indigo quota strip, grouped model filter, daily token sorting & hybrid preset switcher for all your Orca bots.**
+  <p>
+    <a href="https://github.com/tonyhe109/model-deck/releases"><img src="https://img.shields.io/badge/version-0.3.1-5849d9?style=flat-square" alt="Version 0.3.1" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-058578?style=flat-square" alt="MIT License" /></a>
+    <a href="https://orca.dev/plugins/tonyhe109/model-deck"><img src="https://img.shields.io/badge/Orca-Plugin-6253e5?style=flat-square" alt="Orca Plugin" /></a>
+  </p>
 
-ModelDeck gives you a crisp, uncluttered control deck in Orca's sidebar to inspect, filter, mix, save, and switch the agent engine, default model, and reasoning effort across your **local host** and **paired remote hosts**—with live engine quota bars and per-bot daily token usage always at hand.
+  <p>
+    <a href="https://orca.dev/plugins/tonyhe109/model-deck"><strong>Install in Orca Marketplace →</strong></a>
+    &nbsp;·&nbsp;
+    <a href="#key-features">Key Features</a>
+    &nbsp;·&nbsp;
+    <a href="#permissions--privacy">Permissions &amp; Privacy</a>
+    &nbsp;·&nbsp;
+    <a href="#简体中文简介">简体中文</a>
+  </p>
+</div>
 
----
-
-## What's New in v0.3.0
-
-- **Redesigned Indigo / Violet Visual Language (Light & Dark Themes)**:
-  - Clean airy layout anchored by the layered indigo brand mark, soft lavender-indigo quota strip, and crisp tabular typography adapted to both Light and Dark Orca themes.
-- **Unified Top Bar & Host Dropdown**:
-  - Compact host dropdown (`Local · <hostname>` / remote hosts) with per-host bot counts and unsaved-change indicators, paired with instant search, manual refresh, and `中 / EN` language toggle (automatically following Orca's UI language by default).
-- **Single-Row Engine Quota Energy Strip + Full Breakdown Modal**:
-  - Displays live remaining percentages, micro-segmented energy bars, and reset countdowns inline, with hover tooltips for multi-window breakdowns and `All quotas N >` to inspect every installed engine and quota window.
-  - On remote hosts, honestly surfaces the write-only boundary (`Remote · write only`) without mixing local quotas or local defaults.
-- **Sticky Plan & Primary Action Row**:
-  - Left side: Preset selector dropdown (click to stage/preview without immediate writes) + `Save preset` modal supporting save, overwrite, and delete per host.
-  - Right side: `Reset` + primary indigo `Switch N bots` (or `Send N bots` on remote hosts) with a dedicated Review & Confirm modal before executing changes.
-- **Enhanced Bot Matrix**:
-  - Header bar with **Today's Total Tokens** rollup, dynamic installed-engine quick filters, `Changes` filter, and a grouped **`Models ∨`** dropdown filtering by current default engine and model.
-  - **Clickable `Tokens today ↑↓` Sorting** (default order → highest first → lowest first), real bot avatars, 380ms/150ms buffered Hover Quick-Peek cards with one-click **Open Bot Home**, prefix-stripped model names + **4 semantic color-coded effort dots** (`Low` / `Med` / `High` / `Extra`), per-row `→` / `↺` reset controls, and viewport-aware 3-in-1 Model & Effort picker popovers (automatically flipping upward near the bottom edge).
-
----
-
-## Features
-
-- **All Bots in One Clean Matrix**:
-  - Real local bot avatars (uploaded `avatar.png`, bundled Orca mascot, emoji, or monogram), paused indicator, and one-click **Open Bot Home** jump.
-  - **Daily Token Tracking & Sorting**: Aggregates local-timezone token usage since midnight (`00:00`) per bot and across all local bots, with input/output/cache + call-count breakdowns on hover and one-click column sorting.
-  - **Buffered Hover Quick-Peek Card**: Hover a local bot identity (`380ms` open / `150ms` close buffer) to view its `SOUL.md` positioning summary, current default configuration, daily token breakdown, active chat count, and a direct jump button.
-  - **Live vs. Target Diff**: Strips redundant brand prefixes (`Gemini`, `GPT-`, `Claude`), renders 4 color-coded semantic effort dots, highlights modified targets in pale indigo, and lets you revert individual rows or all staged edits at once.
-- **Multi-Host Discovery & Strict Isolation**:
-  - Discovers your local machine alongside paired remote Orca hosts (`orca bot list --json`, `orca environment list --json`, `orca host list --json`).
-  - Strictly isolates local bots from remote hosts: remote bots never read local `profile-state.db` defaults or local token logs, write via `orca bot set --environment <selector>`, and remember recently pushed configs locally as `Applied`.
-- **Hybrid Preset Deck (Preview Before Apply)**:
-  - Zero hardcoded bots or presets—dynamically adapts to your bots and installed engines.
-  - Save, overwrite, or delete per-host single-engine or hybrid presets in plugin-scoped storage.
-- **3-in-1 Model & Effort Picker + Batch Editing**:
-  - Select multiple bots to switch the toolbar into batch-assignment mode.
-  - Search across all installed engines and models, sync the latest catalog on demand, and dial reasoning effort with an adaptive pill slider (with silent degradation for unconfigured engines).
-- **Status Bar & Command Palette**:
-  - Live status bar summary showing the active local preset or engine mix (`ModelDeck`).
-  - Commands:
-    - `ModelDeck: Open Panel`
-    - `ModelDeck: Refresh Bots & Quotas`
-    - `ModelDeck: Apply Saved Preset`
+<p align="center">
+  <img src="assets/preview.png" alt="ModelDeck overview showing multi-host switcher, live segmented quota bars, daily token usage, and staged bot switches" width="100%" />
+</p>
 
 ---
 
-## Permissions & Privacy
+## Why ModelDeck?
 
-ModelDeck runs **100% locally** with **zero external network calls or telemetry**. v0.3.0 adds **no new capabilities**.
+When you run a team of Orca bots across multiple engines (`Antigravity / Gemini`, `Codex`, `Claude Code`, `OpenCode`, etc.) and paired machines, keeping every bot on the right model—and watching quotas before you hit a wall—quickly gets tedious.
 
-| Permission / Profile | Why ModelDeck Requests It |
-| --- | --- |
-| `trusted-worker` | Runs a local Node.js worker to invoke official Orca CLI commands (`orca bot list`, `orca environment list`, `orca host list`, `orca agent installed`, `orca agent models`, `orca account list`, `orca bot set`) and read local read-only session metrics. |
-| `storage:own` | Persists your custom saved presets, cached UI locale, and recently pushed remote bot configs (`Applied` tag) inside the plugin's own isolated storage folder. |
-| `notifications:show` | Displays local desktop notifications when presets are applied via Command Palette commands. |
+| Workflow | Managing Bots One by One | With **ModelDeck** |
+| --- | --- | --- |
+| **Compare live bot configs** | Open each bot's settings individually | One crisp matrix showing every bot's engine, model &amp; 4-level effort dots |
+| **Monitor engine quotas** | Switch between account screens &amp; CLI outputs | Single-row segmented quota strip with reset countdowns &amp; multi-window breakdown |
+| **Rebalance models fast** | Repeat clicks per bot with no preview | Stage single or batch edits, preview diffs, or load a saved hybrid preset before confirming |
+| **Multi-host fleets** | Jump across servers &amp; risk mixing settings | Strict host isolation (`Local` vs. paired remote hosts) with honest write-only boundaries |
+| **Track daily token spend** | Inspect logs manually | Local-timezone daily token rollup + one-click `Tokens today ↑↓` sorting |
 
-### Read / Write Boundary
+---
 
-- **Read-only local inspection**: Local bot launch defaults, avatars, `SOUL.md` summaries, and daily token metrics (Antigravity, Codex, Claude Code, and Pi local session logs) are read strictly in read-only mode (`mode=ro`). ModelDeck **never** writes directly to Orca SQLite databases and **never** applies local database state to remote bots.
-- **Controlled writes only**: All bot configuration updates go exclusively through the official Orca CLI:
-  - Local: `orca bot set --bot <name> --agent <agent> --model <model> --effort <effort> --json`
-  - Remote: `orca bot set --environment <selector> --bot <name> --agent <agent> --model <model> --effort <effort> --json`
+## Key Features
+
+- **Multi-Host Discovery &amp; Strict Isolation**:
+  - Automatically discovers your local Orca host alongside paired remote hosts (`orca bot list`, `orca environment list`, `orca host list`).
+  - Strictly isolates local state from remote machines: remote hosts never read local SQLite defaults or local token logs, push updates via `orca bot set --environment <selector>`, and track recently sent configs as `Applied`.
+- **Hybrid Mix &amp; Per-Host Presets (Preview Before Apply)**:
+  - Zero hardcoded bots or presets—dynamically adapts to your installed engines and bots.
+  - Mix engines freely (e.g., Gemini for planning, Codex for coding, Claude for design) and save, overwrite, or delete per-host presets. Selecting a preset stages changes for review before anything is written.
+- **3-in-1 Native Model &amp; Effort Popover**:
+  - Pick engine, model, and reasoning effort in one viewport-aware popover (auto-flips upward near the bottom edge) with cross-engine instant search, on-demand catalog sync, batch editing for selected bots, and silent degradation for unconfigured engines.
+- **Live Segmented Quota Energy Strip**:
+  - Displays real-time remaining percentages, 16-segment energy bars, and reset countdowns inline—with hover tooltips for multi-window details and an **All quotas** modal covering every installed engine.
+- **Daily Token Rollup, Sorting &amp; Hover Quick-Peek**:
+  - Aggregates today's local token usage per bot and across the entire fleet, supports clickable **`Tokens today ↑↓`** sorting, and opens a buffered Hover Quick-Peek card showing `SOUL.md` positioning, token breakdown, active chats, and one-click **Open Bot Home**.
+- **Built-in Version Check &amp; One-Click Update**:
+  - Subtle `v0.3.1` version badge in the top bar with silent, 12-hour cached GitHub release checks (completely offline-safe, zero warning spam). When a newer version is released, a compact `↑ vX.Y.Z` pill lights up with release notes and one-click marketplace updating (respecting Orca's permission-approval guardrails).
+- **Automatic Bilingual UI (`English` / `简体中文`) &amp; Light/Dark Themes**:
+  - Automatically follows Orca's UI language and Light/Dark theme, with an instant `EN / 中` switcher right in the header.
+
+<p align="center">
+  <img src="assets/screenshot-filter.png" alt="ModelDeck English UI with grouped engine and model filter dropdown" width="100%" />
+</p>
 
 ---
 
 ## Installation
 
-### From the Orca Plugin Marketplace
+### 1. From Orca Marketplace (Recommended)
 
-Search for **ModelDeck** in **Settings → Plugins → Browse** and click **Install**.
+Open **Settings → Plugins → Browse** in Orca, search for **`ModelDeck`**, and click **Install**.
 
-### Via Orca CLI
+### 2. Open Directly in Orca
+
+Visit **[https://orca.dev/plugins/tonyhe109/model-deck](https://orca.dev/plugins/tonyhe109/model-deck)** to open ModelDeck directly in your Orca desktop app.
+
+### 3. Via Orca CLI
 
 ```bash
-# Install from GitHub (replace <owner>/<repo> with the published repository)
-orca plugin install <owner>/<repo> --json
-
-# Or install from a local checkout
-orca plugin install /path/to/model-deck --json
+orca plugin install tonyhe109/model-deck --json
 ```
 
-> Because ModelDeck uses the `trusted-worker` profile, Orca will display the exact permissions requested and ask for your explicit approval before enabling it.
+> Because ModelDeck uses the `trusted-worker` profile, Orca displays the exact capabilities requested and asks for your explicit approval before enabling it.
 
 ---
 
-## Development & Verification
+## Permissions &amp; Privacy
+
+ModelDeck keeps all of your bot data, configs, and token metrics **100% local**. The **only** outbound network request is an optional, read-only check against GitHub's public API (`api.github.com/repos/tonyhe109/model-deck/releases/latest`, falling back to `/tags`) to compare the latest release tag once every 12 hours—it sends **zero** bot names, token counts, host identifiers, or local config data, times out after 5 seconds, and degrades completely silently when offline.
+
+| Profile / Capability | Why ModelDeck Requests It |
+| --- | --- |
+| `trusted-worker` | Runs a local Node.js worker to invoke official Orca CLI commands (`orca bot list`, `orca environment list`, `orca host list`, `orca agent installed`, `orca agent models`, `orca account list`, `orca bot set`, `orca plugin list`, `orca plugin update`) and read local session metrics strictly in read-only mode (`mode=ro`). |
+| `storage:own` | Persists your per-host saved presets, cached UI locale, recently applied remote configs, and 12-hour update-check cache inside the plugin's isolated storage folder. |
+| `notifications:show` | Displays local desktop notifications when presets are applied via Command Palette commands. |
+
+---
+
+## Development &amp; Verification
 
 ```bash
 orca plugin types . --json
@@ -103,16 +112,15 @@ orca plugin inspect . --json
 
 ## 简体中文简介
 
-**ModelDeck v0.3.0** 是面向 Orca 多主机、多 Bot 用户的紫靛主视觉模型控制台、混搭方案面板与实时配额监控插件：
+**ModelDeck v0.3.1** 是面向 Orca 多主机、多 Bot 用户的紫靛主视觉模型控制台、混搭方案面板与实时配额监控插件：
 
-- **全新紫靛主视觉体系（浅/深双主题自适应）**：清爽通透的 Indigo/Violet 配色、淡紫柔光单行配额能量条、紫色主「切换 N 个 Bot」按钮与全量响应式布局。
-- **顶部集成控制栏**：紫色叠层图标 + `ModelDeck`、本机/远端主机下拉选择器（严格隔离本机与远端数据）、实时搜索框、手动刷新与 `中 / EN` 一键语言切换（默认跟随 Orca 界面语言）。
-- **单行引擎配额能量条 + 全部配额弹窗**：直览本机真实引擎剩余百分比、分段微格能量条与重置倒计时，悬停展开多窗口明细，点击「全部配额 N >」查看全部已安装引擎详情；远端主机诚实展示「远端仅写入 / 仅本机可读」。
-- **方案与主控行 + Bot 列表全面升级**：
-  - 方案下拉预选（点击仅预览，确认后再写入）+ 存为/覆盖/删除方案；切换前展示完整变更核对弹窗。
-  - Bot 列表标题实时汇总**今日 Token 总量**，支持动态引擎筛选胶囊、`变更`筛选与 **`模型 ∨` 按当前默认配置分组筛选**。
-  - 支持 **`今日 Token ↑↓` 点击排序**、真实 Bot 头像、380ms/150ms 防误触 Hover 速览卡、一键直达 Bot 主页、去前缀模型名 + **4 颗语义色阶圆点推理等级**、单行 `→ / ↺` 还原、批量勾选赋值，以及底部自动向上翻转的三合一模型/推理选择 Popover。
-- **零新增权限、100% 本地透明**：沿用 `storage:own` 与 `notifications:show`，全部本地采集均为只读，所有本机与远端变更均经官方受控命令 `orca bot set` 执行。
+- **多主机隔离控制**：统一管理本机与已配对远端主机的 Bot，严格隔离本机与远端数据，远端清晰标明只写边界。
+- **自由混搭编排与方案预设**：按主机保存、覆盖、删除单引擎或跨引擎混搭方案，预选预览后再确认写入。
+- **三合一原生 Popover + 批量编辑**：在一枚自适应弹层内同时选择引擎、模型与推理等级，支持跨引擎搜索、手动同步目录与勾选批量赋值。
+- **实时配额能量条 + 今日 Token 汇总排序**：单行 16 格微格能量条直览各引擎剩余配额与重置倒计时；列表实时汇总今日 Token 总量，支持点击「今日 Token ↑↓」排序与悬停速览卡直达 Bot 主页。
+- **版本提醒与一键更新**：顶栏轻量化 `v0.3.1` 标签 + 后台 12 小时静默检查新版本（断网零报错、零弹窗）；发现新版时亮起 `↑ vX.Y.Z` 胶囊，支持市场版一键更新与权限确认温和引导，本地目录版自动保护不误触发。
+- **自动双语 &amp; 浅/深双主题**：默认跟随 Orca 界面语言与明暗主题，支持顶栏一键切换 `EN / 中`。
+- **零新增权限、隐私透明**：仅使用 `storage:own` 与 `notifications:show`，全部本地采集均为只读，仅向 GitHub 公开接口只读查询 `tonyhe109/model-deck` 最新版本号，绝不上传任何本地 Bot 或 Token 数据。
 
 ## License
 

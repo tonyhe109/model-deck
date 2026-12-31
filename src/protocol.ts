@@ -142,6 +142,34 @@ export type SwitchSummary = {
   hostId?: string
 }
 
+export type PluginInstallKind = 'marketplace' | 'git' | 'local' | 'unknown'
+
+export type UpdateInfo = {
+  currentVersion: string
+  latestVersion: string | null
+  updateAvailable: boolean
+  releaseNotes: string | null
+  releaseUrl: string
+  lastCheckedAt: number | null
+  installKind: PluginInstallKind
+  pluginKey: string | null
+}
+
+export type UpdateActionStatus =
+  | 'updated'
+  | 'up_to_date'
+  | 'approval_required'
+  | 'local_install'
+  | 'error'
+
+export type UpdateActionResult = {
+  status: UpdateActionStatus
+  pluginKey: string | null
+  currentVersion: string
+  latestVersion: string | null
+  message: string
+}
+
 export type SwitcherState = {
   hosts: HostSummary[]
   activeHostId: string
@@ -155,6 +183,7 @@ export type SwitcherState = {
   locale: UiLocale
   localeSource: LocaleSource
   orcaUiLanguage: string | null
+  updateInfo: UpdateInfo
   refreshedAt: number
 }
 
@@ -207,9 +236,18 @@ declare module 'orca' {
       input: { botName: string; homeChatId?: string | null; locale?: string }
       output: { opened: boolean; mode: 'home_chat' | 'new_window'; botName: string }
     }
+    'switcher.checkUpdate': {
+      input: { force?: boolean; locale?: string } | undefined
+      output: UpdateInfo
+    }
+    'switcher.performUpdate': {
+      input: { locale?: string } | undefined
+      output: UpdateActionResult
+    }
   }
 
   interface PluginPanelEvents {
     'switcher.stateChanged': SwitcherState
+    'switcher.updateInfo': UpdateInfo
   }
 }

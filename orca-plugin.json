@@ -2,10 +2,27 @@
   "manifestVersion": 2,
   "id": "model-deck",
   "name": "ModelDeck",
-  "version": "0.3.0",
-  "description": "Multi-host model deck, indigo quota strip, grouped model filter, daily token sorting & hybrid preset switcher for all your Orca bots.",
+  "version": "0.3.1",
+  "description": "Multi-host AI model deck for Orca bots — live segmented quota strip, grouped model filter, daily token sorting, hybrid presets, and one-click updates.",
+  "author": {
+    "name": "tonyhe109",
+    "url": "https://github.com/tonyhe109"
+  },
+  "repository": "https://github.com/tonyhe109/model-deck",
+  "homepage": "https://github.com/tonyhe109/model-deck",
   "license": "MIT",
   "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/preview.png",
+    "alt": "ModelDeck control deck displaying the indigo top bar, live segmented engine quota strip, daily token usage, and staged batch bot model switches"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-filter.png",
+      "alt": "ModelDeck English UI with the grouped engine and model filter menu open over the bot matrix",
+      "caption": "Bilingual EN / 中文 interface with grouped engine & model filtering"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.274"
   },

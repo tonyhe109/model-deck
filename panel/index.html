@@ -83,6 +83,16 @@
   --slider-thumb-border: #069c68;
   --slider-thumb-bg: #ffffff;
 
+  --ver-bg: rgba(88, 73, 217, 0.06);
+  --ver-border: rgba(88, 73, 217, 0.14);
+  --ver-fg: #6c7393;
+  --ver-up-bg: linear-gradient(135deg, rgba(88, 73, 217, 0.12), rgba(5, 133, 120, 0.14));
+  --ver-up-border: rgba(88, 73, 217, 0.24);
+  --ver-up-fg: #4b3fd1;
+  --update-ok-bg: #edfaf6;
+  --update-ok-border: rgba(5, 133, 120, 0.22);
+  --update-ok-fg: #067668;
+
   --pad: clamp(20px, 3.6vw, 40px);
   --plan: 66px;
   --tools: 56px;
@@ -175,6 +185,16 @@ html.dark {
   --slider-thumb-border: #10b981;
   --slider-thumb-bg: #141621;
 
+  --ver-bg: rgba(255, 255, 255, 0.05);
+  --ver-border: rgba(255, 255, 255, 0.11);
+  --ver-fg: #8c95b4;
+  --ver-up-bg: linear-gradient(135deg, rgba(138, 128, 255, 0.22), rgba(45, 212, 191, 0.20));
+  --ver-up-border: rgba(138, 128, 255, 0.36);
+  --ver-up-fg: #c2bcff;
+  --update-ok-bg: rgba(16, 185, 129, 0.14);
+  --update-ok-border: rgba(52, 211, 153, 0.30);
+  --update-ok-fg: #6ee7b7;
+
   color-scheme: dark;
 }
 
@@ -257,6 +277,16 @@ html.dark {
     --slider-thumb-border: #10b981;
     --slider-thumb-bg: #141621;
 
+    --ver-bg: rgba(255, 255, 255, 0.05);
+    --ver-border: rgba(255, 255, 255, 0.11);
+    --ver-fg: #8c95b4;
+    --ver-up-bg: linear-gradient(135deg, rgba(138, 128, 255, 0.22), rgba(45, 212, 191, 0.20));
+    --ver-up-border: rgba(138, 128, 255, 0.36);
+    --ver-up-fg: #c2bcff;
+    --update-ok-bg: rgba(16, 185, 129, 0.14);
+    --update-ok-border: rgba(52, 211, 153, 0.30);
+    --update-ok-fg: #6ee7b7;
+
     color-scheme: dark;
   }
 }
@@ -315,6 +345,158 @@ header { height: 68px; gap: 16px; }
   white-space: nowrap;
 }
 .brand svg { color: var(--accent-icon); fill: var(--accent-icon-fill); stroke-width: 2.2; }
+.verGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 1px;
+}
+.verTag {
+  min-height: 20px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 520;
+  letter-spacing: 0;
+  color: var(--ver-fg);
+  background: var(--ver-bg);
+  border: 1px solid var(--ver-border);
+  opacity: .88;
+}
+.verTag:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--accent);
+  background: var(--pale);
+  border-color: var(--ver-up-border);
+}
+.verUp {
+  min-height: 20px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--ver-up-fg);
+  background: var(--ver-up-bg);
+  border: 1px solid var(--ver-up-border);
+  gap: 3px;
+}
+.verUp:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--pale);
+}
+.updateCard { width: 320px; font-size: 12.5px; line-height: 1.55; }
+.updateCard .pickhead { margin-bottom: 10px; gap: 8px; }
+.updateCard .pickhead b { font-size: 14px; }
+.updateBadge {
+  font-size: 11px;
+  font-weight: 560;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--side);
+  color: var(--sub);
+  margin-right: auto;
+}
+.updateBadge.is-new {
+  background: var(--ver-up-bg);
+  color: var(--ver-up-fg);
+  border: 1px solid var(--ver-up-border);
+}
+.updateBadge.is-ok {
+  background: var(--update-ok-bg);
+  color: var(--update-ok-fg);
+}
+.updateMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--side);
+  border: 1px solid var(--line);
+}
+.updateRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.updateRow span { color: var(--sub); }
+.updateRow strong { font-weight: 600; color: var(--ink); }
+.updateRow strong.is-new { color: var(--accent); }
+.updateNotes {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  color: var(--sub);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-line;
+  max-height: 112px;
+  overflow: auto;
+}
+.updateNotice {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--pale);
+  color: var(--accent-soft-text);
+  border: 1px solid var(--ver-up-border);
+}
+.updateNotice.is-warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: var(--warn-border);
+}
+.updateNotice.is-ok {
+  background: var(--update-ok-bg);
+  color: var(--update-ok-fg);
+  border-color: var(--update-ok-border);
+}
+.updateNotice.is-err {
+  background: var(--err-bg);
+  color: var(--err-fg);
+  border-color: var(--err-border);
+}
+.updateFoot {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.updateFoot .primary {
+  width: 100%;
+  min-height: 34px;
+  margin-bottom: 2px;
+}
+.updateFoot .updateBtn {
+  flex: 1;
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+  color: var(--menu-fg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.updateFoot .updateBtn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--ver-up-border);
+  background: var(--hover-tint);
+}
+.updateCheckedAt {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--sub);
+  text-align: right;
+}
 .host {
   color: var(--host-fg);
   font-size: 14px;
@@ -959,7 +1141,7 @@ dialog::backdrop {
 }
 @media (max-width: 545px) {
   :root { --pad: 14px; --plan: 60px; --tools: 54px; }
-  .totalTokens, .host:before, .reset span { display: none; }
+  .totalTokens, .host:before, .reset span, .verTag { display: none; }
   header { height: 60px; }
   .brand { font-size: 16px; }
   .brand svg { width: 20px; height: 20px; }
@@ -1054,6 +1236,8 @@ dialog::backdrop {
   const BOT_CARD_OPEN_DELAY_MS = 380;
   const BOT_CARD_CLOSE_DELAY_MS = 150;
   const LOCAL_HOST_ID = 'local';
+  const FALLBACK_VERSION = '0.3.1';
+  const FALLBACK_RELEASES_URL = 'https://github.com/tonyhe109/model-deck/releases';
 
   /* ========= Lucide & Brand SVG Helpers ========= */
   const ICONS = {
@@ -1369,6 +1553,16 @@ dialog::backdrop {
     locale: 'zh',
     localeSource: 'default',
     orcaUiLanguage: null,
+    updateInfo: {
+      currentVersion: FALLBACK_VERSION,
+      latestVersion: null,
+      updateAvailable: false,
+      releaseNotes: null,
+      releaseUrl: FALLBACK_RELEASES_URL,
+      lastCheckedAt: null,
+      installKind: 'unknown',
+      pluginKey: null
+    },
     refreshedAt: 0
   };
 
@@ -1377,6 +1571,9 @@ dialog::backdrop {
   let applying = false;
   let loadError = null;
   let dismissedWarningKey = '';
+  let checkingUpdate = false;
+  let updatingPlugin = false;
+  let updateActionFeedback = null; // { status, message }
 
   const draftByHost = Object.create(null);
   const selectedByHost = Object.create(null);
@@ -1810,6 +2007,97 @@ dialog::backdrop {
     }
   }
 
+  function getUpdateInfo() {
+    const info = appState.updateInfo;
+    if (info && typeof info === 'object') return info;
+    return {
+      currentVersion: FALLBACK_VERSION,
+      latestVersion: null,
+      updateAvailable: false,
+      releaseNotes: null,
+      releaseUrl: FALLBACK_RELEASES_URL,
+      lastCheckedAt: null,
+      installKind: 'unknown',
+      pluginKey: null
+    };
+  }
+
+  async function checkForUpdate(force = true) {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
+    renderFloating();
+    try {
+      const info = await window.orca.plugin.request('switcher.checkUpdate', {
+        force: Boolean(force),
+        locale: getPanelLocaleTag()
+      });
+      if (info && typeof info === 'object') {
+        appState.updateInfo = info;
+      }
+    } catch {
+      // Completely silent on network / check failure.
+    } finally {
+      checkingUpdate = false;
+      renderApp();
+    }
+  }
+
+  async function performPluginUpdate() {
+    if (updatingPlugin) return;
+    updatingPlugin = true;
+    updateActionFeedback = null;
+    renderFloating();
+    try {
+      const res = await window.orca.plugin.request('switcher.performUpdate', {
+        locale: getPanelLocaleTag()
+      });
+      if (res && typeof res === 'object') {
+        updateActionFeedback = { status: res.status, message: res.message || '' };
+        if (res.status === 'updated') {
+          showToast(res.message || t('已更新，正在刷新…', 'Updated. Refreshing…'));
+          setTimeout(() => {
+            void fetchState({ hostId: hostId(), refreshCatalog: true });
+          }, 900);
+        }
+      }
+    } catch (err) {
+      updateActionFeedback = {
+        status: 'error',
+        message: err instanceof Error ? err.message : String(err)
+      };
+    } finally {
+      updatingPlugin = false;
+      renderFloating();
+    }
+  }
+
+  async function openExternalUrl(url) {
+    const safeUrl = typeof url === 'string' && url.startsWith('https://') ? url : FALLBACK_RELEASES_URL;
+    try {
+      if (window.orca && window.orca.shell && typeof window.orca.shell.openExternal === 'function') {
+        await window.orca.shell.openExternal(safeUrl);
+        return;
+      }
+    } catch {
+      // Fall back to window.open below.
+    }
+    try {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    } catch {
+      // Ignore if blocked in sandboxed context.
+    }
+  }
+
+  function formatRelativeChecked(ts) {
+    if (!ts || !Number.isFinite(ts)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return t('刚刚检查', 'Checked just now');
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return t(`${diffMin} 分钟前检查`, `Checked ${diffMin}m ago`);
+    const diffHr = Math.floor(diffMin / 60);
+    return t(`${diffHr} 小时前检查`, `Checked ${diffHr}h ago`);
+  }
+
   /* ========= Hover Quick-Peek Card (380ms / 150ms Buffer) ========= */
   function cancelPeek() {
     if (peekTimer) {
@@ -2166,11 +2454,20 @@ dialog::backdrop {
           </button>` : ''}
         </div>`;
 
+    const updateInfo = getUpdateInfo();
+    const curVer = updateInfo.currentVersion || FALLBACK_VERSION;
+    const latestVer = updateInfo.latestVersion;
+    const hasUpdate = Boolean(updateInfo.updateAvailable && latestVer);
+
     rootEl.innerHTML = `
       <header>
         <div class="brand">
           ${svgIcon('layers', 25)}
           <span>ModelDeck</span>
+          <span class="verGroup">
+            <button type="button" class="verTag" data-action="open-update-pop" title="${esc(t('点击检查更新与版本信息', 'Click to check for updates'))}" aria-expanded="${Boolean(activePop && activePop.kind === 'update')}">v${esc(curVer)}</button>
+            ${hasUpdate ? `<button type="button" class="verUp" data-action="open-update-pop" title="${esc(t(`发现新版本 v${latestVer}，点击查看`, `New version v${latestVer} available`))}">↑ v${esc(latestVer)}</button>` : ''}
+          </span>
         </div>
         <button class="host" type="button" data-action="toggle-nav" data-nav="hosts" title="${esc(host.label)}" aria-expanded="${Boolean(activePop && activePop.kind === 'hosts')}">
           ${svgIcon(local ? 'laptop' : 'server', 16)}
@@ -2283,6 +2580,10 @@ dialog::backdrop {
       floatingResizeObs = null;
     }
     if (!floatingHostEl) return;
+    if (activePop && (!activePop.anchor || !activePop.anchor.isConnected) && activePop.anchorSelector) {
+      const rebound = document.querySelector(activePop.anchorSelector);
+      if (rebound) activePop.anchor = rebound;
+    }
     if (!activePop || !activePop.anchor || !activePop.anchor.isConnected) {
       floatingHostEl.innerHTML = '';
       return;
@@ -2360,6 +2661,71 @@ dialog::backdrop {
           </div>`;
         }).join('')}
       </div>`;
+    } else if (activePop.kind === 'update') {
+      cls += 'updateCard';
+      const u = getUpdateInfo();
+      const curVer = u.currentVersion || FALLBACK_VERSION;
+      const latestVer = u.latestVersion;
+      const hasNew = Boolean(u.updateAvailable && latestVer);
+      const isLocalInstall = u.installKind === 'local';
+      const canAutoUpdate = hasNew && (u.installKind === 'marketplace' || u.installKind === 'git');
+      const badgeCls = checkingUpdate ? '' : hasNew ? 'is-new' : latestVer ? 'is-ok' : '';
+      const badgeLabel = checkingUpdate
+        ? t('检测中…', 'Checking…')
+        : hasNew
+          ? t('有新版本', 'Update available')
+          : latestVer
+            ? t('已是最新', 'Up to date')
+            : t('版本信息', 'Version');
+
+      let noticeHtml = '';
+      if (updateActionFeedback && updateActionFeedback.message) {
+        const fbCls = updateActionFeedback.status === 'updated'
+          ? 'is-ok'
+          : updateActionFeedback.status === 'approval_required'
+            ? 'is-warn'
+            : updateActionFeedback.status === 'error'
+              ? 'is-err'
+              : '';
+        noticeHtml = `<div class="updateNotice ${fbCls}">${esc(updateActionFeedback.message)}</div>`;
+      } else if (isLocalInstall && hasNew) {
+        noticeHtml = `<div class="updateNotice">${esc(t(`当前为本地目录安装版，远端已有新版 v${latestVer}`, `Installed from a local directory. v${latestVer} is available on GitHub.`))}</div>`;
+      } else if (isLocalInstall) {
+        noticeHtml = `<div class="updateNotice">${esc(t('当前为本地目录安装版（local.model-deck）', 'Installed from a local directory (local.model-deck)'))}</div>`;
+      }
+
+      const checkedStr = formatRelativeChecked(u.lastCheckedAt);
+      inner = `<div class="pickhead">
+          <b>ModelDeck</b>
+          <span class="updateBadge ${badgeCls}">${esc(badgeLabel)}</span>
+          <button type="button" data-action="close-pop" aria-label="${esc(t('关闭', 'Close'))}">${svgIcon('x', 15)}</button>
+        </div>
+        <div class="updateMeta">
+          <div class="updateRow">
+            <span>${esc(t('当前版本', 'Current'))}</span>
+            <strong>v${esc(curVer)}</strong>
+          </div>
+          <div class="updateRow">
+            <span>${esc(t('最新版本', 'Latest'))}</span>
+            <strong class="${hasNew ? 'is-new' : ''}">${latestVer ? `v${esc(latestVer)}` : '—'}</strong>
+          </div>
+        </div>
+        ${u.releaseNotes ? `<div class="updateNotes">${esc(u.releaseNotes)}</div>` : ''}
+        ${noticeHtml}
+        <div class="updateFoot">
+          ${canAutoUpdate ? `<button type="button" class="primary" data-action="perform-update" ${updatingPlugin ? 'disabled' : ''}>
+            ${updatingPlugin ? esc(t('更新中…', 'Updating…')) : esc(t('立即更新', 'Update Now'))}
+          </button>` : ''}
+          <button type="button" class="updateBtn" data-action="check-update" ${checkingUpdate ? 'disabled' : ''}>
+            ${svgIcon('refresh', 13, checkingUpdate ? 'spin' : '')}
+            ${esc(t('检查更新', 'Check updates'))}
+          </button>
+          <button type="button" class="updateBtn" data-action="open-release-url" data-url="${esc(u.releaseUrl || FALLBACK_RELEASES_URL)}">
+            GitHub Release
+            ${svgIcon('externalLink', 12)}
+          </button>
+        </div>
+        ${checkedStr ? `<div class="updateCheckedAt">${esc(checkedStr)}</div>` : ''}`;
     } else if (activePop.kind === 'help') {
       cls += 'details';
       const levels = [
@@ -2710,6 +3076,40 @@ dialog::backdrop {
       }
       renderFloating();
       renderQuotaTip();
+      return;
+    }
+
+    if (action === 'open-update-pop') {
+      cancelPeek();
+      quotaTip = null;
+      if (activePop && activePop.kind === 'update') {
+        activePop = null;
+        renderFloating();
+        renderQuotaTip();
+        return;
+      }
+      updateActionFeedback = null;
+      activePop = { kind: 'update', anchor: btn, anchorSelector: '.verTag' };
+      renderFloating();
+      renderQuotaTip();
+      void checkForUpdate(true);
+      return;
+    }
+
+    if (action === 'check-update') {
+      updateActionFeedback = null;
+      void checkForUpdate(true);
+      return;
+    }
+
+    if (action === 'perform-update') {
+      void performPluginUpdate();
+      return;
+    }
+
+    if (action === 'open-release-url') {
+      const url = btn.getAttribute('data-url') || FALLBACK_RELEASES_URL;
+      void openExternalUrl(url);
       return;
     }
 
@@ -3161,6 +3561,11 @@ dialog::backdrop {
       workerOrcaUiLanguage = nextState.orcaUiLanguage || workerOrcaUiLanguage;
       syncDraftWithIncomingState(nextState, false);
       appState = nextState;
+      renderApp();
+    });
+    window.orca.plugin.on('switcher.updateInfo', (nextUpdate) => {
+      if (!nextUpdate || typeof nextUpdate !== 'object') return;
+      appState.updateInfo = nextUpdate;
       renderApp();
     });
   }
