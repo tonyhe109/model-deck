@@ -22,6 +22,7 @@ import {
   type RemoteReleaseInfo
 } from './update-checker.ts'
 import type {
+  BotAutomationOverrides,
   BotConfig,
   BotInfo,
   BotSoulSource,
@@ -36,9 +37,24 @@ import type {
 
 export const LOCAL_HOST_ID = 'local'
 
+export type ProfileBotAutomation = {
+  id?: string
+  name: string
+  agentId: string
+  model: string
+  effort: string
+}
+
+export type ExtractedBotListLaunch = {
+  reported: boolean
+  model: string
+  effort: string
+}
+
 export type ProfileBotLaunch = {
   id?: string
   name?: string
+  agent?: string
   hostId?: string
   folder?: string
   folderWorkspaceId?: string
@@ -47,12 +63,14 @@ export type ProfileBotLaunch = {
   model: string
   effort: string
   sidebarOrder: number
+  automationOverrides?: BotAutomationOverrides
 }
 
 export type LocalProfileDbSnapshot = {
   loaded: boolean
   byId: ReadonlyMap<string, ProfileBotLaunch>
   byName: ReadonlyMap<string, ProfileBotLaunch>
+  automationsByBotId?: ReadonlyMap<string, ProfileBotAutomation[]>
 }
 
 export type DiscoveredRemoteHost = {
@@ -500,6 +518,108 @@ export async function readOrcaUiLanguageFromDb(
   }
 }
 
+const MAX_AUTOMATION_OVERRIDE_NAMES = 5
+
+function sanitizeAutomationName(raw: unknown, fallback: string): string {
+  const cleaned = cleanStr(raw).replace(/\s+/g, ' ').trim()
+  const chosen = cleaned || fallback
+  return chosen.length > 60 ? `${chosen.slice(0, 59)}…` : chosen
+}
+
+/**
+ * Parse native `launch` field returned by `orca bot list --json` (Orca #88924).
+ * - `launch` omitted / undefined: host did not report launch choices (`reported: false`).
+ * - `launch: null`: host reported launch choices using engine defaults (`reported: true`, empty model/effort).
+ * - `launch: { model?, options?: { effort? } }`: host reported explicit launch choices.
+ */
+export function extractBotListLaunch(raw: Record<string, unknown>): ExtractedBotListLaunch {
+  if (!Object.prototype.hasOwnProperty.call(raw, 'launch') || raw.launch === undefined) {
+    return { reported: false, model: '', effort: '' }
+  }
+  if (raw.launch === null) {
+    return { reported: true, model: '', effort: '' }
+  }
+  if (!isRecord(raw.launch)) {
+    return { reported: false, model: '', effort: '' }
+  }
+  const model = cleanStr(raw.launch.model)
+  const options = isRecord(raw.launch.options) ? raw.launch.options : null
+  const effort = options ? cleanStr(options.effort) : ''
+  return { reported: true, model, effort }
+}
+
+/**
+ * Count distinct enabled automations bound to a bot that explicitly lock an
+ * `agentId`, `launchSetup.model`, or `launchSetup.options.effort` differing
+ * from the bot's effective default config.
+ */
+export function computeBotAutomationOverrides(
+  botEffective: BotConfig,
+  automations: readonly ProfileBotAutomation[] | undefined
+): BotAutomationOverrides | undefined {
+  if (!automations || automations.length === 0) return undefined
+  const botAgent = cleanStr(botEffective.agent)
+  const botModel = cleanStr(botEffective.model)
+  const botEffort = cleanStr(botEffective.effort)
+
+  const seenKeys = new Set<string>()
+  let count = 0
+  const names: string[] = []
+
+  automations.forEach((auto, idx) => {
+    const dedupKey = auto.id ? `id:${auto.id}` : `idx:${idx}`
+    if (seenKeys.has(dedupKey)) return
+
+    const diffAgent = Boolean(auto.agentId && botAgent && auto.agentId !== botAgent)
+    const diffModel = Boolean(auto.model && auto.model !== botModel)
+    const diffEffort = Boolean(auto.effort && auto.effort !== botEffort)
+    if (!diffAgent && !diffModel && !diffEffort) return
+
+    seenKeys.add(dedupKey)
+    count += 1
+    if (names.length < MAX_AUTOMATION_OVERRIDE_NAMES) {
+      names.push(auto.name)
+    }
+  })
+
+  return count > 0 ? { count, names } : undefined
+}
+
+function parseAutomationsPayload(payload: string): Map<string, ProfileBotAutomation[]> {
+  const byBotId = new Map<string, ProfileBotAutomation[]>()
+  const trimmed = payload.trim()
+  if (!trimmed) return byBotId
+  try {
+    const list: unknown = JSON.parse(trimmed)
+    if (!Array.isArray(list)) return byBotId
+    for (const item of list) {
+      if (!isRecord(item)) continue
+      if (item.enabled === false) continue
+      const botRef = isRecord(item.bot) ? item.bot : null
+      const botId = botRef ? cleanStr(botRef.botId) : ''
+      if (!botId) continue
+
+      const id = cleanStr(item.id) || undefined
+      const name = sanitizeAutomationName(item.name ?? item.title, id || 'Automation')
+      const agentId = cleanStr(item.agentId)
+      const launchSetup = isRecord(item.launchSetup) ? item.launchSetup : null
+      const launchOpts = launchSetup && isRecord(launchSetup.options) ? launchSetup.options : null
+      const model = launchSetup ? cleanStr(launchSetup.model) : ''
+      const effort = launchOpts ? cleanStr(launchOpts.effort) : ''
+
+      let bucket = byBotId.get(botId)
+      if (!bucket) {
+        bucket = []
+        byBotId.set(botId, bucket)
+      }
+      bucket.push({ id, name, agentId, model, effort })
+    }
+  } catch {
+    // Malformed automations document degrades silently with zero warnings.
+  }
+  return byBotId
+}
+
 export async function readProfileBotLaunchesFromDb(
   dbPath: string = resolveActiveProfileDbPath(),
   locale: UiLocale = 'en'
@@ -507,10 +627,12 @@ export async function readProfileBotLaunchesFromDb(
   loaded: boolean
   byId: Map<string, ProfileBotLaunch>
   byName: Map<string, ProfileBotLaunch>
+  automationsByBotId: Map<string, ProfileBotAutomation[]>
   warning?: string
 }> {
   const byId = new Map<string, ProfileBotLaunch>()
   const byName = new Map<string, ProfileBotLaunch>()
+  let automationsByBotId = new Map<string, ProfileBotAutomation[]>()
   const s = getWorkerStrings(locale)
 
   if (!existsSync(dbPath)) {
@@ -518,6 +640,7 @@ export async function readProfileBotLaunchesFromDb(
       loaded: false,
       byId,
       byName,
+      automationsByBotId,
       warning: s.warnMissingProfileDb(dbPath)
     }
   }
@@ -526,21 +649,45 @@ export async function readProfileBotLaunchesFromDb(
     const stdout = await querySqliteRawReadOnly(
       resolveSqliteBin(),
       dbPath,
-      "SELECT payload FROM profile_state_documents WHERE domain = 'bots';",
-      false
+      "SELECT domain, payload FROM profile_state_documents WHERE domain IN ('bots', 'automations');",
+      true
     )
     const raw = stdout.trim()
     if (!raw) {
-      return { loaded: true, byId, byName }
+      return { loaded: true, byId, byName, automationsByBotId }
     }
-    const list: unknown = JSON.parse(raw)
+    const rows: unknown = JSON.parse(raw)
+    if (!Array.isArray(rows)) {
+      return { loaded: false, byId, byName, automationsByBotId }
+    }
+
+    let botsPayload: string | null = null
+    let automationsPayload: string | null = null
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.domain !== 'string' || typeof row.payload !== 'string') {
+        continue
+      }
+      if (row.domain === 'bots') botsPayload = row.payload
+      else if (row.domain === 'automations') automationsPayload = row.payload
+    }
+
+    if (automationsPayload !== null) {
+      automationsByBotId = parseAutomationsPayload(automationsPayload)
+    }
+
+    if (botsPayload === null || !botsPayload.trim()) {
+      return { loaded: true, byId, byName, automationsByBotId }
+    }
+
+    const list: unknown = JSON.parse(botsPayload.trim())
     if (!Array.isArray(list)) {
-      return { loaded: false, byId, byName }
+      return { loaded: false, byId, byName, automationsByBotId }
     }
     for (const item of list) {
       if (!isRecord(item)) continue
       const id = typeof item.id === 'string' ? item.id : undefined
       const name = typeof item.name === 'string' ? item.name : undefined
+      const agent = typeof item.agent === 'string' && item.agent.trim() ? item.agent.trim() : undefined
       const hostId = typeof item.hostId === 'string' && item.hostId.trim() ? item.hostId.trim() : undefined
       const folder = typeof item.folder === 'string' && item.folder.trim() ? item.folder.trim() : undefined
       const folderWorkspaceId =
@@ -560,9 +707,16 @@ export async function readProfileBotLaunchesFromDb(
         typeof item.sidebarOrder === 'number' && Number.isFinite(item.sidebarOrder)
           ? item.sidebarOrder
           : 999
+      const automationOverrides = id
+        ? computeBotAutomationOverrides(
+            { agent: agent ?? '', model, effort },
+            automationsByBotId.get(id)
+          )
+        : undefined
       const entry: ProfileBotLaunch = {
         id,
         name,
+        agent,
         hostId,
         folder,
         folderWorkspaceId,
@@ -570,18 +724,20 @@ export async function readProfileBotLaunchesFromDb(
         chatSessionId,
         model,
         effort,
-        sidebarOrder
+        sidebarOrder,
+        ...(automationOverrides ? { automationOverrides } : {})
       }
       if (id) byId.set(id, entry)
       if (name) byName.set(name, entry)
     }
-    return { loaded: true, byId, byName }
+    return { loaded: true, byId, byName, automationsByBotId }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     return {
       loaded: false,
       byId,
       byName,
+      automationsByBotId,
       warning: s.warnReadProfileDbFailed(msg)
     }
   }
@@ -1201,6 +1357,12 @@ export function buildRemoteBotInfo(
     isRecord(raw.chats) && typeof raw.chats.count === 'number' && Number.isFinite(raw.chats.count)
       ? raw.chats.count
       : 0
+  const cliLaunch = extractBotListLaunch(raw)
+  const agent = cleanStr(raw.agent)
+  const configReadable = Boolean(cliLaunch.reported && agent)
+  const current: BotConfig = configReadable
+    ? { agent, model: cliLaunch.model, effort: cliLaunch.effort }
+    : { agent: '', model: '', effort: '' }
 
   return {
     id,
@@ -1218,14 +1380,10 @@ export function buildRemoteBotInfo(
     chatsCount,
     sidebarOrder: index,
     todayTokens: createEmptyBotTodayTokens('unavailable'),
-    current: {
-      agent: '',
-      model: '',
-      effort: ''
-    },
+    current,
     hostId,
     hostKind: 'remote',
-    configReadable: false,
+    configReadable,
     lastApplied: null
   }
 }
@@ -1475,7 +1633,11 @@ export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBacke
   ): Promise<{ bots: BotInfo[]; warnings: string[] }> {
     const warnings: string[] = []
     const dbLaunches = preloadedDb ?? (await readProfileBotLaunchesFromDb(resolveDbPath(), locale))
-    if (dbLaunches.warning) warnings.push(dbLaunches.warning)
+    const allCliLaunchReported =
+      rawLocalBots.length > 0 && rawLocalBots.every((raw) => extractBotListLaunch(raw).reported)
+    if (dbLaunches.warning && !allCliLaunchReported) {
+      warnings.push(dbLaunches.warning)
+    }
 
     const attributionInputs: BotAttributionInput[] = rawLocalBots.map((raw) => {
       const id = typeof raw.id === 'string' ? raw.id : (raw.name as string)
@@ -1503,12 +1665,22 @@ export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBacke
           const name = raw.name as string
           const agent = typeof raw.agent === 'string' ? raw.agent.trim() : ''
           const launch = dbLaunches.byId.get(id) ?? dbLaunches.byName.get(name)
+          const cliLaunch = extractBotListLaunch(raw)
           const chats =
             isRecord(raw.chats) && typeof raw.chats.count === 'number' ? raw.chats.count : 0
           const specialty = typeof raw.specialty === 'string' ? raw.specialty : ''
           const folder = launch?.folder ?? null
           const avatar = await loadBotAvatar(folder, launch?.avatar ?? null)
           const soul = readBotSoul(folder, specialty)
+          const current: BotConfig = {
+            agent,
+            model: cliLaunch.reported ? cliLaunch.model : (launch?.model ?? ''),
+            effort: cliLaunch.reported ? cliLaunch.effort : (launch?.effort ?? '')
+          }
+          const automationOverrides = computeBotAutomationOverrides(
+            current,
+            dbLaunches.automationsByBotId?.get(id)
+          )
 
           return {
             id,
@@ -1525,11 +1697,8 @@ export function createOrcaBackend(options?: CreateOrcaBackendOptions): OrcaBacke
             homeChatId: launch?.chatSessionId ?? null,
             chatsCount: chats,
             sidebarOrder: launch ? launch.sidebarOrder : 999,
-            current: {
-              agent,
-              model: launch?.model ?? '',
-              effort: launch?.effort ?? ''
-            },
+            current,
+            ...(automationOverrides ? { automationOverrides } : {}),
             hostId: LOCAL_HOST_ID,
             hostKind: 'local' as const,
             configReadable: true,

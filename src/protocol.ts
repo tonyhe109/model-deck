@@ -45,6 +45,11 @@ export type BotTodayTokens = {
   status: BotTodayTokensStatus
 }
 
+export type BotAutomationOverrides = {
+  count: number
+  names: string[]
+}
+
 export type BotInfo = {
   id: string
   name: string
@@ -62,6 +67,7 @@ export type BotInfo = {
   sidebarOrder: number
   todayTokens: BotTodayTokens
   current: BotConfig
+  automationOverrides?: BotAutomationOverrides
   hostId?: string
   hostKind?: HostKind
   configReadable?: boolean

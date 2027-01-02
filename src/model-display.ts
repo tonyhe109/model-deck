@@ -1,8 +1,153 @@
-import type { BotSoulSource, BotTodayTokensStatus } from './protocol.ts'
+import type { BotSoulSource, BotTodayTokensStatus, EffortOption } from './protocol.ts'
 
 export const HOVER_CARD_OPEN_DELAY_MS = 380
 export const HOVER_CARD_CLOSE_DELAY_MS = 150
 export const SOUL_ONE_LINER_MAX_CHARS = 62
+
+export type EffortMeta = {
+  level: number
+  totalDots: number
+  label: string
+  fullLabel: string
+}
+
+type CanonicalEffortSpec = {
+  rank: number
+  label: string
+  fullLabel: string
+}
+
+const CANONICAL_EFFORTS: Readonly<Record<string, CanonicalEffortSpec>> = {
+  off: { rank: 0, label: 'Off', fullLabel: 'Off' },
+  none: { rank: 0, label: 'Off', fullLabel: 'Off' },
+  minimal: { rank: 1, label: 'Low', fullLabel: 'Low' },
+  low: { rank: 1, label: 'Low', fullLabel: 'Low' },
+  medium: { rank: 2, label: 'Med', fullLabel: 'Medium' },
+  med: { rank: 2, label: 'Med', fullLabel: 'Medium' },
+  normal: { rank: 2, label: 'Med', fullLabel: 'Medium' },
+  high: { rank: 3, label: 'High', fullLabel: 'High' },
+  xhigh: { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+  extra: { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+  extra_high: { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+  'extra-high': { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+  max: { rank: 5, label: 'Max', fullLabel: 'Max' },
+  highest: { rank: 5, label: 'Max', fullLabel: 'Max' },
+  ultra: { rank: 6, label: 'Ultra', fullLabel: 'Ultra' },
+  persistent: { rank: 7, label: 'Persist', fullLabel: 'Persistent' }
+}
+
+/**
+ * Resolve semantic reasoning effort rank, dot scale (4..7 dots), short label,
+ * and full label. Classic <=4-tier models (`low/medium/high/xhigh` or
+ * `low/medium/high/max`) keep a compact 4-dot scale, while 5..7-tier models
+ * (e.g. `max`, `ultra`, `persistent`) and custom dynamic effort lists scale
+ * monotonically without collapsing higher tiers into `level: 2`.
+ */
+export function getEffortMeta(
+  effortVal: string | null | undefined,
+  modelEfforts?: ReadonlyArray<string | EffortOption> | null
+): EffortMeta {
+  const raw = String(effortVal ?? '').trim()
+  const lower = raw.toLowerCase()
+  if (!lower) {
+    return { level: 0, totalDots: 4, label: 'Auto', fullLabel: 'Auto' }
+  }
+  if (lower === 'off' || lower === 'none') {
+    return { level: 0, totalDots: 4, label: 'Off', fullLabel: 'Off' }
+  }
+
+  const activeEfforts: Array<{ value: string; lower: string; label: string }> = []
+  if (Array.isArray(modelEfforts)) {
+    for (const item of modelEfforts) {
+      const val = typeof item === 'string' ? item.trim() : String(item?.value ?? '').trim()
+      const low = val.toLowerCase()
+      if (!low || low === 'off' || low === 'none') continue
+      const lbl = typeof item === 'string' ? val : String(item?.label ?? '').trim() || val
+      activeEfforts.push({ value: val, lower: low, label: lbl })
+    }
+  }
+
+  const canonical = CANONICAL_EFFORTS[lower]
+  const idx = activeEfforts.findIndex((entry) => entry.lower === lower)
+  const matchedOpt = idx >= 0 ? activeEfforts[idx] : null
+  const fallbackTitle = raw.charAt(0).toUpperCase() + raw.slice(1)
+  const fullLabel = canonical
+    ? canonical.fullLabel
+    : matchedOpt && matchedOpt.label
+      ? matchedOpt.label
+      : fallbackTitle
+  const label = canonical
+    ? canonical.label
+    : fullLabel.length > 9
+      ? `${fullLabel.slice(0, 8)}…`
+      : fullLabel
+
+  if (activeEfforts.length > 0 && idx >= 0) {
+    const count = activeEfforts.length
+    if (count > 7) {
+      const level = Math.min(7, Math.max(1, Math.round(((idx + 1) / count) * 7)))
+      return { level, totalDots: 7, label, fullLabel }
+    }
+
+    let hasXhigh = false
+    let hasCustom = false
+    let maxCanonicalRank = 0
+    let maxCanonicalIdx = -1
+    let prevCanonicalRank = 0
+    let canonicalStrictlyIncreasing = true
+
+    for (let i = 0; i < count; i += 1) {
+      const c = CANONICAL_EFFORTS[activeEfforts[i]!.lower]
+      if (c) {
+        if (c.rank === 4) hasXhigh = true
+        if (c.rank > maxCanonicalRank) {
+          maxCanonicalRank = c.rank
+          maxCanonicalIdx = i
+        }
+        if (c.rank <= prevCanonicalRank) canonicalStrictlyIncreasing = false
+        prevCanonicalRank = c.rank
+      } else {
+        hasCustom = true
+      }
+    }
+
+    // Pure canonical effort lists preserve classic 4-tier compression and exact semantic ranks.
+    if (!hasCustom && canonicalStrictlyIncreasing && canonical) {
+      const isClassicFourTier = count <= 4 && !hasXhigh && maxCanonicalRank <= 5
+      if (isClassicFourTier) {
+        const level = canonical.rank === 5 ? 4 : canonical.rank
+        return { level, totalDots: 4, label, fullLabel }
+      }
+      const totalDots = Math.min(7, Math.max(4, count, maxCanonicalRank))
+      const level = Math.min(totalDots, Math.max(1, canonical.rank))
+      return { level, totalDots, label, fullLabel }
+    }
+
+    // Mixed canonical + custom (or non-canonical-ordered) lists: strictly monotonic, zero collisions.
+    const trailingAfterMax = maxCanonicalIdx >= 0 ? count - 1 - maxCanonicalIdx : 0
+    const minDotsForHighCanonical =
+      maxCanonicalRank >= 6 ? maxCanonicalRank + trailingAfterMax : 0
+    const totalDots = Math.min(7, Math.max(4, count, minDotsForHighCanonical))
+
+    const levels: number[] = new Array(count)
+    for (let i = 0; i < count; i += 1) {
+      const c = CANONICAL_EFFORTS[activeEfforts[i]!.lower]
+      const minVal = i === 0 ? 1 : levels[i - 1]! + 1
+      const maxVal = totalDots - (count - 1 - i)
+      const desired = c ? c.rank : minVal
+      levels[i] = Math.min(maxVal, Math.max(minVal, desired))
+    }
+    return { level: levels[idx]!, totalDots, label, fullLabel }
+  }
+
+  if (canonical) {
+    const level = canonical.rank
+    const totalDots = Math.min(7, Math.max(4, level))
+    return { level, totalDots, label, fullLabel }
+  }
+
+  return { level: 2, totalDots: 4, label, fullLabel }
+}
 
 /**
  * Remove redundant leading engine/brand prefixes (Gemini / GPT / Claude)

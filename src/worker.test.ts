@@ -18,6 +18,7 @@ import { normalizeLocaleTag, resolveWorkerLocale } from './i18n.ts'
 import {
   extractOneLineSoulSummary,
   formatCompactTokens,
+  getEffortMeta,
   HOVER_CARD_CLOSE_DELAY_MS,
   HOVER_CARD_OPEN_DELAY_MS,
   stripModelBrandPrefix
@@ -26,7 +27,9 @@ import {
   buildAgentModelsArgs,
   buildBotSetArgs,
   buildRemoteBotInfo,
+  computeBotAutomationOverrides,
   createOrcaBackend,
+  extractBotListLaunch,
   loadBotAvatar,
   LOCAL_HOST_ID,
   normalizeModelCatalog,
@@ -35,6 +38,7 @@ import {
   parseSoulMarkdown,
   readBotSoul,
   readOrcaUiLanguageFromDb,
+  readProfileBotLaunchesFromDb,
   resolveOrcaAppDataDir,
   resolveOrcaBin,
   resolveSqliteBin,
@@ -2580,4 +2584,1212 @@ test('zero local bots with remote server bots keeps local list cleanly at 0 with
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })
   }
+})
+
+function extractPanelScript(html: string): string {
+  const match = html.match(/<script>([\s\S]*?)<\/script>/)
+  assert.ok(match && match[1], 'panel/index.html must contain an inline <script> block')
+  return match[1]!
+}
+
+function loadPanelHelpers(mockWindow?: Record<string, unknown>): {
+  getEffortMeta: (effortVal: string | null | undefined, modelEfforts?: unknown) => {
+    level: number
+    totalDots: number
+    label: string
+    fullLabel: string
+  }
+  renderEffortDots: (effortVal: string | null | undefined, modelEfforts?: unknown) => string
+  setOwnProp: (obj: Record<string, unknown>, key: string, value: unknown) => void
+  getOwnProp: (obj: Record<string, unknown> | null | undefined, key: string) => unknown
+  toStrictJson: (value: unknown) => unknown
+  requestWorker: (method: string, payload?: unknown) => unknown
+} {
+  const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
+  const script = extractPanelScript(html)
+  // Full script syntax check
+  new Function(script)
+
+  const escMatch = script.match(/function esc\(str\)[\s\S]*?\n  \}/)
+  const effortMatch = script.match(/const CANONICAL_EFFORTS = \{[\s\S]*?\n  function shortEffortLabel/)
+  const rpcMatch = script.match(/function setOwnProp\(obj, key, value\)[\s\S]*?function requestWorker\(method, payload\)[\s\S]*?\n  \}/)
+  const dotsMatch = script.match(/function renderEffortDots\(effortVal, modelEfforts\)[\s\S]*?\n  \}/)
+  assert.ok(escMatch && effortMatch && rpcMatch && dotsMatch, 'panel helpers must be extractable')
+
+  const effortBody = effortMatch![0].replace(/\n  function shortEffortLabel$/, '')
+  const factory = new Function(
+    'window',
+    `${escMatch![0]}\n${effortBody}\n${rpcMatch![0]}\n${dotsMatch![0]}\nreturn { getEffortMeta, renderEffortDots, setOwnProp, getOwnProp, toStrictJson, requestWorker };`
+  )
+  return factory(mockWindow ?? {}) as ReturnType<typeof loadPanelHelpers>
+}
+
+function loadPanelDraftMachine(mockWindow: Record<string, unknown>): {
+  applyIncomingState: (nextState: Record<string, unknown>, resetDraft?: boolean) => void
+  setExplicitEdit: (botName: string, cfg: BotConfig | null, hid?: string) => void
+  getEffectiveTarget: (bot: Record<string, unknown>, hid?: string) => BotConfig | null
+  getModifiedBots: () => Array<{ name: string }>
+  hostHasPendingChanges: (hid: string) => boolean
+  executeApplyChanges: () => Promise<void>
+  saveCurrentPreset: (name: string, overwrite?: boolean) => Promise<void>
+} {
+  const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
+  const script = extractPanelScript(html)
+
+  const rpcMatch = script.match(/function setOwnProp\(obj, key, value\)[\s\S]*?function cloneCfg\(cfg\)[\s\S]*?\n  \}/)
+  const stateHelpersMatch = script.match(/const explicitDraftByHost = Object\.create\(null\);[\s\S]*?function findMatchingPreset\(mapByName\)[\s\S]*?\n  \}/)
+  const applyMatch = script.match(/async function executeApplyChanges\(\)[\s\S]*?async function saveCurrentPreset\(name, overwrite\)[\s\S]*?\n  \}/)
+  assert.ok(rpcMatch && stateHelpersMatch && applyMatch, 'panel draft state machine must be extractable')
+
+  const factory = new Function(
+    'window',
+    `const LOCAL_HOST_ID = 'local';
+     let appState = { activeHostId: 'local', activeHost: { id: 'local', kind: 'local', label: 'Local', writable: true, online: true }, bots: [], presets: [] };
+     let applying = false;
+     let loadError = null;
+     let workerOrcaUiLanguage = null;
+     function t(zh, en) { return en; }
+     function getPanelLocaleTag() { return 'en-US'; }
+     function renderModal() {}
+     function renderApp() {}
+     function renderToast() {}
+     ${rpcMatch![0]}
+     ${stateHelpersMatch![0]}
+     ${applyMatch![0]}
+     return {
+       applyIncomingState(nextState, resetDraft = false) {
+         syncDraftWithIncomingState(nextState, resetDraft);
+         appState = nextState;
+       },
+       setExplicitEdit,
+       getEffectiveTarget,
+       getModifiedBots,
+       hostHasPendingChanges,
+       executeApplyChanges,
+       saveCurrentPreset
+     };`
+  )
+  return factory(mockWindow) as ReturnType<typeof loadPanelDraftMachine>
+}
+
+test('dynamic multi-level effort mapping preserves classic 4-tier models and distinguishes max, ultra, persistent, and custom effort lists', () => {
+  const panel = loadPanelHelpers()
+
+  const classic4Xhigh = ['low', 'medium', 'high', 'xhigh']
+  const classic4Max = ['low', 'medium', 'high', 'max']
+  const tier5 = ['low', 'medium', 'high', 'xhigh', 'max']
+  const tier6 = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+  const tier7 = [
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'Extra high' },
+    { value: 'max', label: 'Max' },
+    { value: 'ultra', label: 'Ultra' },
+    { value: 'persistent', label: 'Persistent' }
+  ]
+
+  // 1. Classic 4-tier models keep clean 1..4 out of 4 dots
+  assert.deepEqual(getEffortMeta('low', classic4Xhigh), { level: 1, totalDots: 4, label: 'Low', fullLabel: 'Low' })
+  assert.deepEqual(getEffortMeta('medium', classic4Xhigh), { level: 2, totalDots: 4, label: 'Med', fullLabel: 'Medium' })
+  assert.deepEqual(getEffortMeta('high', classic4Xhigh), { level: 3, totalDots: 4, label: 'High', fullLabel: 'High' })
+  assert.deepEqual(getEffortMeta('xhigh', classic4Xhigh), { level: 4, totalDots: 4, label: 'Extra', fullLabel: 'Extra high' })
+  assert.deepEqual(getEffortMeta('max', classic4Max), { level: 4, totalDots: 4, label: 'Max', fullLabel: 'Max' })
+
+  // 2-tier subset preserves canonical ranks (medium=2, high=3) instead of collapsing medium to low
+  assert.equal(getEffortMeta('medium', ['medium', 'high']).level, 2)
+  assert.equal(getEffortMeta('high', ['medium', 'high']).level, 3)
+
+  // Off/empty stay level 0 out of 4
+  assert.deepEqual(getEffortMeta('', tier7), { level: 0, totalDots: 4, label: 'Auto', fullLabel: 'Auto' })
+  assert.deepEqual(getEffortMeta('off', ['off', 'low', 'medium', 'high']), { level: 0, totalDots: 4, label: 'Off', fullLabel: 'Off' })
+  assert.equal(getEffortMeta('low', ['off', 'low', 'medium', 'high']).level, 1)
+
+  // 2. 5-, 6-, and 7-tier models scale monotonically and distinguish every upper tier
+  assert.deepEqual(getEffortMeta('max', tier5), { level: 5, totalDots: 5, label: 'Max', fullLabel: 'Max' })
+  assert.deepEqual(getEffortMeta('ultra', tier6), { level: 6, totalDots: 6, label: 'Ultra', fullLabel: 'Ultra' })
+  assert.deepEqual(getEffortMeta('ultra', tier7), { level: 6, totalDots: 7, label: 'Ultra', fullLabel: 'Ultra' })
+  assert.deepEqual(getEffortMeta('persistent', tier7), { level: 7, totalDots: 7, label: 'Persist', fullLabel: 'Persistent' })
+
+  // Without modelEfforts catalog, ultra and persistent still rank strictly above high/xhigh/max and NEVER collapse to level 2
+  const standaloneLevels = ['high', 'xhigh', 'max', 'ultra', 'persistent'].map((v) => getEffortMeta(v))
+  assert.deepEqual(
+    standaloneLevels.map((m) => m.level),
+    [3, 4, 5, 6, 7]
+  )
+  assert.notEqual(getEffortMeta('ultra').level, 2)
+  assert.notEqual(getEffortMeta('persistent').level, 2)
+  assert.equal(getEffortMeta('ultra').label, 'Ultra')
+  assert.equal(getEffortMeta('persistent').label, 'Persist')
+  assert.equal(getEffortMeta('persistent').fullLabel, 'Persistent')
+
+  // 3. Unknown future custom effort names scale monotonically by index in modelEfforts (never falling back to level 2)
+  const custom6 = ['fast', 'balanced', 'deep', 'turbo', 'hyper', 'omega']
+  assert.deepEqual(
+    custom6.map((v) => getEffortMeta(v, custom6).level),
+    [1, 2, 3, 4, 5, 6]
+  )
+  assert.equal(getEffortMeta('omega', custom6).totalDots, 6)
+
+  // 3b. Mixed canonical + custom catalogs MUST assign strictly increasing levels with zero collisions
+  const mixedCatalogs: string[][] = [
+    ['low', 'medium', 'high', 'max', 'custom-deep'],
+    ['low', 'medium', 'high', 'xhigh', 'max', 'turbo'],
+    ['low', 'medium', 'high', 'custom-mid', 'xhigh'],
+    ['low', 'medium', 'high', 'max', 'ultra', 'custom-top'],
+    ['high', 'ultra', 'custom-top'],
+    ['medium', 'high', 'custom-top'],
+    ['low', 'medium', 'high', 'max', 'custom-a', 'custom-b']
+  ]
+  for (const catalog of mixedCatalogs) {
+    const metas = catalog.map((v) => getEffortMeta(v, catalog))
+    const panelMetas = catalog.map((v) => panel.getEffortMeta(v, catalog))
+    assert.deepEqual(panelMetas, metas, `panel parity failed for mixed catalog ${catalog.join(',')}`)
+    for (let i = 1; i < metas.length; i += 1) {
+      assert.ok(
+        metas[i]!.level > metas[i - 1]!.level,
+        `expected strictly increasing levels for ${catalog.join(',')}, got ${metas.map((m) => m.level).join(',')}`
+      )
+      assert.ok(metas[i]!.level <= metas[i]!.totalDots)
+    }
+  }
+  // Explicitly verify ['low', 'medium', 'high', 'max', 'custom-deep'] separates max from custom-deep
+  assert.deepEqual(
+    ['low', 'medium', 'high', 'max', 'custom-deep'].map((v) => getEffortMeta(v, ['low', 'medium', 'high', 'max', 'custom-deep']).level),
+    [1, 2, 3, 4, 5]
+  )
+
+  // 4. Panel inline JS helper parity and rendered HTML dots / aria-label / title
+  const parityCases: Array<[string, unknown]> = [
+    ['low', classic4Xhigh],
+    ['max', classic4Max],
+    ['max', tier5],
+    ['ultra', tier6],
+    ['ultra', tier7],
+    ['persistent', tier7],
+    ['ultra', undefined],
+    ['persistent', undefined],
+    ['omega', custom6]
+  ]
+  for (const [val, list] of parityCases) {
+    assert.deepEqual(
+      panel.getEffortMeta(val, list),
+      getEffortMeta(val, list as ReadonlyArray<string> | undefined),
+      `panel/index.html getEffortMeta must match model-display.ts for ${val}`
+    )
+  }
+
+  const ultraHtml = panel.renderEffortDots('ultra', tier7)
+  assert.match(ultraHtml, /class="effort lv6"/)
+  assert.match(ultraHtml, /data-dots="7"/)
+  assert.match(ultraHtml, /aria-label="Ultra \(6\/7\)"/)
+  assert.equal((ultraHtml.match(/class="on"/g) || []).length, 6)
+  assert.equal((ultraHtml.match(/<b /g) || []).length, 7)
+
+  const persistHtml = panel.renderEffortDots('persistent', tier7)
+  assert.match(persistHtml, /class="effort lv7"/)
+  assert.match(persistHtml, /data-dots="7"/)
+  assert.match(persistHtml, /aria-label="Persistent \(7\/7\)"/)
+  assert.equal((persistHtml.match(/class="on"/g) || []).length, 7)
+})
+
+test('readProfileBotLaunchesFromDb and enrichLocalBots detect enabled automation overrides in one SQLite query and degrade cleanly when absent', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-auto-overrides-'))
+  try {
+    // 1. DB with both `bots` and `automations` domains
+    const dbPath = join(tempRoot, 'profile-state.db')
+    const botsPayload = JSON.stringify([
+      {
+        id: 'bot-a',
+        name: 'bot-alpha',
+        hostId: 'local',
+        agent: 'codex',
+        folder: 'bot-alpha',
+        launch: { model: 'gpt-6.2-sol', options: { effort: 'xhigh' } },
+        sidebarOrder: 0
+      },
+      {
+        id: 'bot-b',
+        name: 'bot-beta',
+        hostId: 'local',
+        agent: 'antigravity',
+        folder: 'bot-beta',
+        launch: { model: 'gemini-4-neon', options: { effort: 'high' } },
+        sidebarOrder: 1
+      },
+      {
+        id: 'bot-c',
+        name: 'bot-gamma',
+        hostId: 'local',
+        agent: 'codex',
+        folder: 'bot-gamma',
+        launch: { model: 'gpt-6.3-astra', options: { effort: 'ultra' } },
+        sidebarOrder: 2
+      }
+    ])
+    const automationsPayload = JSON.stringify([
+      // Overrides agentId -> COUNTED
+      { id: 'auto-1', name: 'Morning Check', enabled: true, agentId: 'antigravity', bot: { botId: 'bot-a' } },
+      // Overrides launchSetup.model -> COUNTED
+      {
+        id: 'auto-2',
+        name: 'Deep Audit',
+        enabled: true,
+        agentId: 'codex',
+        launchSetup: { model: 'gpt-6.3-astra' },
+        bot: { botId: 'bot-a' }
+      },
+      // Overrides launchSetup.options.effort -> COUNTED
+      {
+        id: 'auto-3',
+        name: 'Nightly Persistent',
+        enabled: true,
+        agentId: 'codex',
+        launchSetup: { model: 'gpt-6.2-sol', options: { effort: 'persistent' } },
+        bot: { botId: 'bot-a' }
+      },
+      // Duplicate ID with both agentId and model diff -> COUNTED ONCE total
+      {
+        id: 'auto-4',
+        name: 'Dual Override',
+        enabled: true,
+        agentId: 'claude',
+        launchSetup: { model: 'claude-sonnet-5-6', options: { effort: 'max' } },
+        bot: { botId: 'bot-a' }
+      },
+      {
+        id: 'auto-4',
+        name: 'Dual Override',
+        enabled: true,
+        agentId: 'claude',
+        bot: { botId: 'bot-a' }
+      },
+      // Disabled automation -> NOT counted
+      { id: 'auto-disabled', name: 'Paused Job', enabled: false, agentId: 'antigravity', bot: { botId: 'bot-a' } },
+      // Matching agentId, no launchSetup -> NOT counted
+      { id: 'auto-same-1', name: 'Matching Job', enabled: true, agentId: 'codex', bot: { botId: 'bot-a' } },
+      // Matching launchSetup -> NOT counted
+      {
+        id: 'auto-same-2',
+        name: 'Matching Launch',
+        enabled: true,
+        agentId: 'codex',
+        launchSetup: { model: 'gpt-6.2-sol', options: { effort: 'xhigh' } },
+        bot: { botId: 'bot-a' }
+      },
+      // Undocumented `item.launch` without `item.launchSetup` -> NOT counted
+      {
+        id: 'auto-undoc-launch',
+        name: 'Undocumented Launch Field',
+        enabled: true,
+        agentId: 'codex',
+        launch: { model: 'gpt-6.3-astra', options: { effort: 'persistent' } },
+        bot: { botId: 'bot-a' }
+      },
+      // Unbound automation -> NOT counted
+      { id: 'auto-unbound', name: 'Global Job', enabled: true, agentId: 'antigravity' },
+      // Matching automation on bot-b -> NOT counted
+      { id: 'auto-b1', name: 'Beta Sync', enabled: true, agentId: 'antigravity', bot: { botId: 'bot-b' } },
+      // 7 distinct overrides on bot-c -> count=7, names capped at 5
+      ...[1, 2, 3, 4, 5, 6, 7].map((n) => ({
+        id: `auto-c-${n}`,
+        name: `Gamma Job ${n}`,
+        enabled: true,
+        agentId: 'antigravity',
+        bot: { botId: 'bot-c' }
+      }))
+    ])
+
+    execFileSync(resolveSqliteBin(), [
+      dbPath,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('bots', '${botsPayload.replace(/'/g, "''")}');
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('automations', '${automationsPayload.replace(/'/g, "''")}');`
+    ])
+
+    const dbSnap = await readProfileBotLaunchesFromDb(dbPath, 'en')
+    assert.equal(dbSnap.loaded, true)
+    assert.equal(dbSnap.warning, undefined)
+    assert.deepEqual(dbSnap.byId.get('bot-a')?.automationOverrides, {
+      count: 4,
+      names: ['Morning Check', 'Deep Audit', 'Nightly Persistent', 'Dual Override']
+    })
+    assert.equal(dbSnap.byId.get('bot-b')?.automationOverrides, undefined)
+    assert.equal(dbSnap.byId.get('bot-c')?.automationOverrides?.count, 7)
+    assert.equal(dbSnap.byId.get('bot-c')?.automationOverrides?.names.length, 5)
+
+    // Verify enrichLocalBots populates strict JSON automationOverrides and omits it when count === 0
+    const backend = createOrcaBackend({
+      profileDbPath: dbPath,
+      async runJson(args) {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return {
+            bots: [
+              { id: 'bot-a', name: 'bot-alpha', agent: 'codex', paused: false },
+              { id: 'bot-b', name: 'bot-beta', agent: 'antigravity', paused: false },
+              { id: 'bot-c', name: 'bot-gamma', agent: 'codex', paused: false }
+            ]
+          }
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+      }
+    })
+    const { bots, warnings } = await backend.listBots('en')
+    assert.deepEqual(warnings, [])
+    assertStrictJsonValue(bots, 'enrichedBotsWithOverrides')
+    const alpha = bots.find((b) => b.id === 'bot-a')!
+    const beta = bots.find((b) => b.id === 'bot-b')!
+    const gamma = bots.find((b) => b.id === 'bot-c')!
+    assert.equal(alpha.automationOverrides?.count, 4)
+    assert.equal('automationOverrides' in beta, false)
+    assert.equal(gamma.automationOverrides?.count, 7)
+    assert.equal(gamma.automationOverrides?.names.length, 5)
+
+    // Direct helper sanity check when bot uses engine default model '' but automation locks explicit model
+    assert.deepEqual(
+      computeBotAutomationOverrides(
+        { agent: 'codex', model: '', effort: '' },
+        [{ id: 'x', name: 'Locked Model', agentId: 'codex', model: 'gpt-6.3-astra', effort: '' }]
+      ),
+      { count: 1, names: ['Locked Model'] }
+    )
+
+    // 2. DB with ONLY `bots` row (no `automations` row) degrades cleanly with 0 warnings
+    const botsOnlyDb = join(tempRoot, 'bots-only.db')
+    execFileSync(resolveSqliteBin(), [
+      botsOnlyDb,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('bots', '${botsPayload.replace(/'/g, "''")}');`
+    ])
+    const onlySnap = await readProfileBotLaunchesFromDb(botsOnlyDb, 'en')
+    assert.equal(onlySnap.loaded, true)
+    assert.equal(onlySnap.warning, undefined)
+    assert.equal(onlySnap.byId.get('bot-a')?.automationOverrides, undefined)
+
+    // 3. DB with malformed `automations` JSON degrades silently with 0 warnings
+    const badAutoDb = join(tempRoot, 'bad-auto.db')
+    execFileSync(resolveSqliteBin(), [
+      badAutoDb,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('bots', '${botsPayload.replace(/'/g, "''")}');
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('automations', '{not-json');`
+    ])
+    const badAutoSnap = await readProfileBotLaunchesFromDb(badAutoDb, 'en')
+    assert.equal(badAutoSnap.loaded, true)
+    assert.equal(badAutoSnap.warning, undefined)
+    assert.equal(badAutoSnap.byId.size, 3)
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('native orca bot list launch field (#88924) takes precedence locally and enables configReadable on remote hosts', async () => {
+  // 1. Direct extractBotListLaunch contract
+  assert.deepEqual(extractBotListLaunch({ id: '1', name: 'a', agent: 'codex' }), {
+    reported: false,
+    model: '',
+    effort: ''
+  })
+  assert.deepEqual(extractBotListLaunch({ id: '1', name: 'a', agent: 'codex', launch: undefined }), {
+    reported: false,
+    model: '',
+    effort: ''
+  })
+  assert.deepEqual(extractBotListLaunch({ id: '1', name: 'a', agent: 'codex', launch: null }), {
+    reported: true,
+    model: '',
+    effort: ''
+  })
+  assert.deepEqual(
+    extractBotListLaunch({ id: '1', name: 'a', agent: 'codex', launch: { model: 'gpt-6.3-astra' } }),
+    { reported: true, model: 'gpt-6.3-astra', effort: '' }
+  )
+  assert.deepEqual(
+    extractBotListLaunch({
+      id: '1',
+      name: 'a',
+      agent: 'codex',
+      launch: { model: 'gpt-6.3-astra', options: { effort: 'persistent' } }
+    }),
+    { reported: true, model: 'gpt-6.3-astra', effort: 'persistent' }
+  )
+
+  // 2. Remote bot builder: configReadable true when launch reported + non-empty agent; false when omitted or agent missing
+  const remoteWithLaunch = buildRemoteBotInfo(
+    {
+      id: 'rb-1',
+      name: 'remote-coder',
+      agent: 'codex',
+      paused: false,
+      launch: { model: 'gpt-6.3-astra', options: { effort: 'ultra' } }
+    },
+    'env:server-a',
+    0
+  )
+  assert.equal(remoteWithLaunch.configReadable, true)
+  assert.deepEqual(remoteWithLaunch.current, {
+    agent: 'codex',
+    model: 'gpt-6.3-astra',
+    effort: 'ultra'
+  })
+  assert.equal(remoteWithLaunch.todayTokens.status, 'unavailable')
+
+  const remoteWithNullLaunch = buildRemoteBotInfo(
+    { id: 'rb-2', name: 'remote-default', agent: 'antigravity', paused: false, launch: null },
+    'env:server-a',
+    1
+  )
+  assert.equal(remoteWithNullLaunch.configReadable, true)
+  assert.deepEqual(remoteWithNullLaunch.current, { agent: 'antigravity', model: '', effort: '' })
+
+  const remoteWithoutLaunch = buildRemoteBotInfo(
+    { id: 'rb-3', name: 'remote-legacy', agent: 'codex', paused: false },
+    'env:server-a',
+    2
+  )
+  assert.equal(remoteWithoutLaunch.configReadable, false)
+  assert.deepEqual(remoteWithoutLaunch.current, { agent: '', model: '', effort: '' })
+
+  const remoteNoAgent = buildRemoteBotInfo(
+    { id: 'rb-4', name: 'remote-no-agent', launch: { model: 'gpt-6.3-astra' } },
+    'env:server-a',
+    3
+  )
+  assert.equal(remoteNoAgent.configReadable, false)
+  assert.deepEqual(remoteNoAgent.current, { agent: '', model: '', effort: '' })
+
+  // 3. Local precedence over stale profile-state.db + UI metadata still enriched + missing DB zero-warning when CLI reports launch
+  const tempRoot = mkdtempSync(join(tmpdir(), 'modeldeck-launch-precedence-'))
+  try {
+    const dbPath = join(tempRoot, 'profile-state.db')
+    const staleDbBots = JSON.stringify([
+      {
+        id: 'l-1',
+        name: 'bot-cli-wins',
+        hostId: 'local',
+        folder: 'folder-cli-wins',
+        chatSessionId: 'chat-1',
+        launch: { model: 'stale-model', options: { effort: 'low' } },
+        sidebarOrder: 0
+      },
+      {
+        id: 'l-2',
+        name: 'bot-null-wins',
+        hostId: 'local',
+        folder: 'folder-null-wins',
+        launch: { model: 'stale-model-2', options: { effort: 'high' } },
+        sidebarOrder: 1
+      },
+      {
+        id: 'l-3',
+        name: 'bot-db-fallback',
+        hostId: 'local',
+        folder: 'folder-db-fallback',
+        launch: { model: 'gemini-4-neon', options: { effort: 'high' } },
+        sidebarOrder: 2
+      }
+    ])
+    execFileSync(resolveSqliteBin(), [
+      dbPath,
+      `CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY, payload TEXT NOT NULL);
+       INSERT INTO profile_state_documents (domain, payload) VALUES ('bots', '${staleDbBots.replace(/'/g, "''")}');`
+    ])
+
+    const setCalls: Array<{ botName: string; target: BotConfig; previous?: BotConfig; envSel?: string | null }> = []
+    const backend = createOrcaBackend({
+      localMachineName: 'Dev-Mac',
+      profileDbPath: dbPath,
+      async runJson(args) {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return {
+            bots: [
+              {
+                id: 'l-1',
+                name: 'bot-cli-wins',
+                agent: 'codex',
+                paused: false,
+                launch: { model: 'gpt-6.3-astra', options: { effort: 'persistent' } }
+              },
+              {
+                id: 'l-2',
+                name: 'bot-null-wins',
+                agent: 'antigravity',
+                paused: false,
+                launch: null
+              },
+              {
+                id: 'l-3',
+                name: 'bot-db-fallback',
+                agent: 'antigravity',
+                paused: false
+              },
+              {
+                id: 'r-1',
+                name: 'srv-readable',
+                agent: 'codex',
+                paused: false,
+                launch: { model: 'gpt-6.3-astra', options: { effort: 'ultra' } },
+                server: { name: 'Build-Box', on: 'build-box' }
+              }
+            ]
+          }
+        }
+        if (args[0] === 'environment' && args[1] === 'list') {
+          return { environments: [{ id: 'build-box', name: 'Build-Box', online: true }] }
+        }
+        if (args[0] === 'host' && args[1] === 'list') {
+          return { hosts: [{ kind: 'local', id: 'local', machineName: 'Dev-Mac' }] }
+        }
+        if (args[0] === 'agent' && args[1] === 'installed') {
+          return { agents: [{ id: 'codex', name: 'Codex', default: true }] }
+        }
+        if (args[0] === 'agent' && args[1] === 'models') {
+          return {
+            models: [{ id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', isDefault: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] }]
+          }
+        }
+        if (args[0] === 'account' && args[1] === 'list') {
+          return { rateLimits: {} }
+        }
+        if (args[0] === 'bot' && args[1] === 'set') {
+          return { ok: true }
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+      }
+    })
+
+    const listed = await backend.listHosts!('en')
+    assert.deepEqual(listed.warnings, [])
+    const b1 = listed.localBots.find((b) => b.name === 'bot-cli-wins')!
+    const b2 = listed.localBots.find((b) => b.name === 'bot-null-wins')!
+    const b3 = listed.localBots.find((b) => b.name === 'bot-db-fallback')!
+    assert.deepEqual(b1.current, { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+    assert.equal(b1.folder, 'folder-cli-wins')
+    assert.equal(b1.homeChatId, 'chat-1')
+    assert.deepEqual(b2.current, { agent: 'antigravity', model: '', effort: '' })
+    assert.equal(b2.folder, 'folder-null-wins')
+    assert.deepEqual(b3.current, { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
+
+    // Worker preserves remote configReadable=true & current and skips unchanged remote bots cleanly
+    const wrappedBackend: OrcaBackend = {
+      ...backend,
+      async setBotConfig(botName, target, previous, envSel) {
+        setCalls.push({ botName, target: { ...target }, previous: previous ? { ...previous } : undefined, envSel })
+      }
+    }
+    const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+    const worker = await mountWorker(
+      { default: (orca) => activateWithBackend(orca, wrappedBackend) },
+      { host }
+    )
+
+    const remoteState = await worker.request('switcher.getState', { hostId: 'env:build-box', locale: 'en-US' })
+    assertStrictJsonValue(remoteState, 'remoteReadableState')
+    assert.equal(remoteState.bots.length, 1)
+    assert.equal(remoteState.bots[0]!.configReadable, true)
+    assert.deepEqual(remoteState.bots[0]!.current, {
+      agent: 'codex',
+      model: 'gpt-6.3-astra',
+      effort: 'ultra'
+    })
+
+    // Unchanged readable remote bot is skipped
+    const skipRes = await worker.request('switcher.applyChanges', {
+      hostId: 'env:build-box',
+      locale: 'en-US',
+      changes: {
+        'srv-readable': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' }
+      }
+    })
+    assert.equal(skipRes.summary.skipped, 1)
+    assert.equal(skipRes.summary.succeeded, 0)
+    assert.equal(setCalls.length, 0)
+
+    // Clearing effort on readable remote bot forwards `previous` so `--effort default` can be built
+    const updateRes = await worker.request('switcher.applyChanges', {
+      hostId: 'env:build-box',
+      locale: 'en-US',
+      changes: {
+        'srv-readable': { agent: 'codex', model: 'gpt-6.3-astra', effort: '' }
+      }
+    })
+    assert.equal(updateRes.summary.succeeded, 1)
+    assert.equal(setCalls.length, 1)
+    assert.deepEqual(setCalls[0]!.previous, {
+      agent: 'codex',
+      model: 'gpt-6.3-astra',
+      effort: 'ultra'
+    })
+    assert.equal(setCalls[0]!.envSel, 'build-box')
+    await worker.deactivate()
+
+    // Missing profile-state.db with native CLI launch produces zero missing-DB warnings
+    const missingDbBackend = createOrcaBackend({
+      profileDbPath: join(tempRoot, 'does-not-exist.db'),
+      async runJson(args) {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return {
+            bots: [
+              {
+                id: 'm-1',
+                name: 'cli-only-bot',
+                agent: 'codex',
+                paused: false,
+                launch: { model: 'gpt-6.3-astra', options: { effort: 'high' } }
+              }
+            ]
+          }
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(' ')}`)
+      }
+    })
+    const missingRes = await missingDbBackend.listBots('en')
+    assert.deepEqual(missingRes.warnings, [])
+    assert.deepEqual(missingRes.bots[0]!.current, {
+      agent: 'codex',
+      model: 'gpt-6.3-astra',
+      effort: 'high'
+    })
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('panel/index.html routes every plugin.request through strict JSON sanitization (no null-prototype objects or undefined keys)', () => {
+  const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
+  const script = extractPanelScript(html)
+
+  // 1. Every window.orca.plugin.request call must live exclusively inside requestWorker
+  const rawRequestCalls = script.match(/window\.orca\.plugin\.request\s*\(/g) || []
+  assert.equal(rawRequestCalls.length, 2, 'only requestWorker(method, payload) may call window.orca.plugin.request')
+  assert.match(script, /function requestWorker\(method, payload\)/)
+  assert.match(script, /requestWorker\('switcher\.applyChanges'/)
+  assert.match(script, /requestWorker\('switcher\.savePreset'/)
+  assert.equal(/presetName:\s*matchedPreset\s*\?\s*matchedPreset\.name\s*:\s*undefined/.test(script), false)
+
+  // executeApplyChanges & saveCurrentPreset must construct plain {} objects, never Object.create(null)
+  const applyFn = script.match(/async function executeApplyChanges\(\)[\s\S]*?const res = await requestWorker\('switcher\.applyChanges'/)
+  assert.ok(applyFn, 'executeApplyChanges must call requestWorker')
+  assert.equal(/Object\.create\(null\)/.test(applyFn![0]), false)
+
+  const saveFn = script.match(/async function saveCurrentPreset\(name, overwrite\)[\s\S]*?const res = await requestWorker\('switcher\.savePreset'/)
+  assert.ok(saveFn, 'saveCurrentPreset must call requestWorker')
+  assert.equal(/Object\.create\(null\)/.test(saveFn![0]), false)
+
+  // New UI hooks for multi-tier effort, automation overrides, and readable remote hosts
+  assert.match(html, /\.lv5 \.on\b/)
+  assert.match(html, /\.lv6 \.on\b/)
+  assert.match(html, /\.lv7 \.on\b/)
+  assert.match(html, /class="autoOverrideBadge"/)
+  assert.match(html, /class="peekWarn"/)
+  assert.match(html, /class="modalWarn"/)
+  assert.match(html, /awayReadable/)
+
+  // 2. Runtime execution of panel/index.html toStrictJson + requestWorker
+  const capturedCalls: Array<{ method: string; payload: unknown }> = []
+  const panel = loadPanelHelpers({
+    orca: {
+      plugin: {
+        request(method: string, payload?: unknown) {
+          capturedCalls.push({ method, payload })
+          return Promise.resolve({ ok: true })
+        }
+      }
+    }
+  })
+
+  const nullProtoChanges = Object.create(null) as Record<string, unknown>
+  nullProtoChanges['bot-alpha'] = Object.assign(Object.create(null), {
+    agent: 'codex',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent',
+    extraUndef: undefined
+  })
+
+  panel.requestWorker('switcher.applyChanges', {
+    hostId: 'local',
+    changes: nullProtoChanges,
+    presetName: undefined,
+    locale: 'en-US'
+  })
+
+  const nullProtoEntries = Object.create(null) as Record<string, unknown>
+  nullProtoEntries['bot-alpha'] = { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' }
+  panel.requestWorker('switcher.savePreset', {
+    hostId: 'local',
+    name: 'Deep Work',
+    entries: nullProtoEntries,
+    overwrite: false,
+    locale: 'en-US'
+  })
+
+  assert.equal(capturedCalls.length, 2)
+
+  function assertPlainStrictJson(value: unknown, path = 'root'): void {
+    assertStrictJsonValue(value, path)
+    if (Array.isArray(value)) {
+      value.forEach((item, idx) => assertPlainStrictJson(item, `${path}[${idx}]`))
+      return
+    }
+    if (typeof value === 'object' && value !== null) {
+      assert.equal(
+        Object.getPrototypeOf(value),
+        Object.prototype,
+        `${path} must have Object.prototype (not null prototype)`
+      )
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        assertPlainStrictJson(v, `${path}.${k}`)
+      }
+    }
+  }
+
+  for (const call of capturedCalls) {
+    assertPlainStrictJson(call.payload, call.method)
+    assert.deepEqual(call.payload, JSON.parse(JSON.stringify(call.payload)))
+  }
+
+  const applyPayload = capturedCalls[0]!.payload as Record<string, unknown>
+  assert.equal('presetName' in applyPayload, false, 'undefined presetName must be stripped')
+  const applyChanges = applyPayload.changes as Record<string, Record<string, unknown>>
+  assert.equal('extraUndef' in applyChanges['bot-alpha']!, false)
+  assert.deepEqual(panel.toStrictJson({ badNum: Number.NaN, inf: Infinity, arr: [1, undefined, 2] }), {
+    badNum: null,
+    inf: null,
+    arr: [1, null, 2]
+  })
+
+  // 3. Circular reference rejection in both panel and worker toStrictJson (while allowing shared DAG refs)
+  const cyclicObj: Record<string, unknown> = { a: 1 }
+  cyclicObj.self = cyclicObj
+  assert.throws(() => panel.toStrictJson(cyclicObj), /Circular reference/)
+  assert.throws(() => toStrictJson(cyclicObj), /Circular reference/)
+
+  const cyclicArr: unknown[] = []
+  cyclicArr.push(cyclicArr)
+  assert.throws(() => panel.toStrictJson(cyclicArr), /Circular reference/)
+  assert.throws(() => toStrictJson(cyclicArr), /Circular reference/)
+
+  const sharedLeaf = { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+  assert.deepEqual(panel.toStrictJson({ a: sharedLeaf, b: sharedLeaf }), { a: sharedLeaf, b: sharedLeaf })
+  assert.deepEqual(toStrictJson({ a: sharedLeaf, b: sharedLeaf }), { a: sharedLeaf, b: sharedLeaf })
+
+  // 4. Confirm Changes modal uses two-row layout so bot name never collapses to 0px beside override badge & long model labels
+  assert.match(html, /\.change\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;/s)
+  assert.match(html, /\.changeHead\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;/s)
+  assert.match(html, /\.changeFlow\s*\{[^}]*flex-wrap:\s*wrap;/s)
+  assert.match(html, /class="changeHead"/)
+  assert.match(html, /class="changeFlow"/)
+  assert.equal(/\.saved,\s*\.change,\s*\.effortTitle/.test(html), false)
+})
+
+test('panel explicit draft isolation prevents configReadable true->false leaks and preserves edits across host switch round-trips', async () => {
+  const rpcCalls: Array<{ method: string; payload: unknown }> = []
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request(method: string, payload?: unknown) {
+          rpcCalls.push({ method, payload })
+          return Promise.resolve({ summary: { total: 0, succeeded: 0, failed: 0, skipped: 0, results: [] }, state: null })
+        }
+      }
+    }
+  })
+
+  const localState = {
+    activeHostId: 'local',
+    activeHost: { id: 'local', kind: 'local', label: 'Local', writable: true, online: true },
+    bots: [
+      { id: 'l1', name: 'local-lead', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true },
+      { id: 'l2', name: 'local-ops', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const remoteReadableState = {
+    activeHostId: 'env:server-a',
+    activeHost: { id: 'env:server-a', kind: 'remote', label: 'Server A', writable: true, online: true },
+    bots: [
+      { id: 'r1', name: 'remote-lead', current: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }, configReadable: true },
+      { id: 'r2', name: 'remote-worker', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const remoteWriteOnlyState = {
+    activeHostId: 'env:server-a',
+    activeHost: { id: 'env:server-a', kind: 'remote', label: 'Server A', writable: true, online: true },
+    bots: [
+      { id: 'r1', name: 'remote-lead', current: { agent: '', model: '', effort: '' }, configReadable: false },
+      { id: 'r2', name: 'remote-worker', current: { agent: '', model: '', effort: '' }, configReadable: false }
+    ],
+    presets: []
+  }
+
+  // Case 1: Remote configReadable true -> false with ZERO user edits MUST NOT leak cached baselines into modified/applyChanges
+  machine.applyIncomingState(remoteReadableState, false)
+  assert.deepEqual(machine.getEffectiveTarget(remoteReadableState.bots[0]!), remoteReadableState.bots[0]!.current)
+  assert.equal(machine.getModifiedBots().length, 0)
+  assert.equal(machine.hostHasPendingChanges('env:server-a'), false)
+
+  machine.applyIncomingState(remoteWriteOnlyState, false)
+  assert.equal(machine.getModifiedBots().length, 0)
+  assert.equal(machine.hostHasPendingChanges('env:server-a'), false)
+  assert.equal(machine.getEffectiveTarget(remoteWriteOnlyState.bots[0]!), null)
+  await machine.executeApplyChanges()
+  assert.equal(rpcCalls.length, 0)
+
+  // Case 2: Explicit edits on local and remote hosts survive host switch round-trips without leaking across hosts
+  machine.applyIncomingState(localState, false)
+  machine.setExplicitEdit('local-lead', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['local-lead'])
+  assert.equal(machine.hostHasPendingChanges('local'), true)
+
+  // Switch to readable remote host and edit only remote-lead (leaving remote-worker untouched)
+  machine.applyIncomingState(remoteReadableState, false)
+  assert.equal(machine.getModifiedBots().length, 0)
+  assert.equal(machine.hostHasPendingChanges('local'), true)
+  machine.setExplicitEdit('remote-lead', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['remote-lead'])
+  assert.equal(machine.hostHasPendingChanges('env:server-a'), true)
+
+  // Switch back to local -> local-lead edit is preserved; remote-lead did not leak into local
+  machine.applyIncomingState(localState, false)
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['local-lead'])
+  assert.deepEqual(machine.getEffectiveTarget(localState.bots[0]!), {
+    agent: 'codex',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent'
+  })
+  assert.equal(machine.hostHasPendingChanges('env:server-a'), true)
+
+  // Switch back to remote and transition configReadable true -> false: ONLY explicitly edited remote-lead stays modified
+  machine.applyIncomingState(remoteReadableState, false)
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['remote-lead'])
+  machine.applyIncomingState(remoteWriteOnlyState, false)
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['remote-lead'])
+  assert.equal(machine.getEffectiveTarget(remoteWriteOnlyState.bots[1]!), null)
+})
+
+test('arbitrary bot names like __proto__ survive panel RPC serialization, worker savePreset, and applyChanges without prototype pollution', async () => {
+  const rpcCalls: Array<{ method: string; payload: unknown }> = []
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request(method: string, payload?: unknown) {
+          rpcCalls.push({ method, payload })
+          return Promise.resolve({ presets: [], summary: { total: 1, succeeded: 1, failed: 0, skipped: 0, results: [{ botName: '__proto__', ok: true }] }, state: null })
+        }
+      }
+    }
+  })
+
+  const protoState = {
+    activeHostId: 'local',
+    activeHost: { id: 'local', kind: 'local', label: 'Local', writable: true, online: true },
+    bots: [
+      { id: 'p1', name: '__proto__', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true }
+    ],
+    presets: []
+  }
+  machine.applyIncomingState(protoState, false)
+  machine.setExplicitEdit('__proto__', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  await machine.saveCurrentPreset('Proto Safe', false)
+  await machine.executeApplyChanges()
+
+  assert.equal(rpcCalls.length, 2)
+  const savePayload = rpcCalls[0]!.payload as { entries: Record<string, BotConfig> }
+  const applyPayload = rpcCalls[1]!.payload as { changes: Record<string, BotConfig> }
+  assert.equal(Object.getPrototypeOf(applyPayload.changes), Object.prototype)
+  assert.equal(Object.getPrototypeOf(savePayload.entries), Object.prototype)
+  assert.ok(Object.prototype.hasOwnProperty.call(applyPayload.changes, '__proto__'))
+  assert.ok(Object.prototype.hasOwnProperty.call(savePayload.entries, '__proto__'))
+  assert.deepEqual(applyPayload.changes['__proto__'], { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  assert.deepEqual(JSON.parse(JSON.stringify(applyPayload)), applyPayload)
+
+  // End-to-end worker test for bot named __proto__ in savePreset + applyChanges
+  const protoBot: BotInfo = {
+    ...createSampleBots()[0]!,
+    id: 'bot-proto',
+    name: '__proto__',
+    current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+  }
+  const fake = createFakeBackend({ bots: [protoBot] })
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, fake.backend) },
+    { host }
+  )
+
+  const saved = await worker.request('switcher.savePreset', {
+    name: 'Proto Deck',
+    entries: savePayload.entries,
+    locale: 'en-US'
+  })
+  assertStrictJsonValue(saved, 'protoSavedPreset')
+  assert.ok(Object.prototype.hasOwnProperty.call(saved.preset.entries, '__proto__'))
+  assert.equal(saved.preset.entries['__proto__']!.effort, 'ultra')
+
+  const applied = await worker.request('switcher.applyChanges', {
+    changes: applyPayload.changes,
+    locale: 'en-US'
+  })
+  assertStrictJsonValue(applied, 'protoApplyChanges')
+  assert.equal(applied.summary.succeeded, 1)
+  assert.equal(fake.setCalls.length, 1)
+  assert.equal(fake.setCalls[0]!.botName, '__proto__')
+  assert.equal(({} as Record<string, unknown>).agent, undefined, 'Object.prototype must never be polluted')
+
+  await worker.deactivate()
+})
+
+test('remote apply fallback to local preserves same-named local draft while clearing succeeded remote draft', async () => {
+  const localFallbackState = {
+    activeHostId: 'local',
+    activeHost: { id: 'local', kind: 'local', label: 'Local', writable: true, online: true },
+    bots: [
+      { id: 'l-shared', name: 'shared-bot', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const remoteState = {
+    activeHostId: 'remote-a',
+    activeHost: { id: 'remote-a', kind: 'remote', label: 'Remote A', writable: true, online: true },
+    bots: [
+      { id: 'r-shared', name: 'shared-bot', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, configReadable: true }
+    ],
+    presets: []
+  }
+
+  const rpcCalls: Array<{ method: string; payload: unknown }> = []
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request(method: string, payload?: unknown) {
+          rpcCalls.push({ method, payload })
+          // Remote apply succeeded on remote-a, but post-apply buildState fell back to local because remote-a disappeared
+          return Promise.resolve({
+            summary: {
+              total: 1,
+              succeeded: 1,
+              failed: 0,
+              skipped: 0,
+              hostId: 'remote-a',
+              results: [{ botName: 'shared-bot', ok: true }]
+            },
+            state: localFallbackState
+          })
+        }
+      }
+    }
+  })
+
+  // 1. Stage an explicit local draft on `shared-bot`
+  machine.applyIncomingState(localFallbackState, false)
+  machine.setExplicitEdit('shared-bot', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['shared-bot'])
+
+  // 2. Switch to remote-a, stage an explicit edit on same-named `shared-bot`, and apply
+  machine.applyIncomingState(remoteState, false)
+  machine.setExplicitEdit('shared-bot', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['shared-bot'])
+
+  await machine.executeApplyChanges()
+  assert.equal(rpcCalls.length, 1)
+
+  // 3. After post-apply fallback to local, local's explicit draft MUST remain untouched and remote-a's succeeded draft MUST be cleared
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['shared-bot'])
+  assert.deepEqual(machine.getEffectiveTarget(localFallbackState.bots[0]!), {
+    agent: 'codex',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent'
+  })
+  assert.equal(machine.hostHasPendingChanges('local'), true)
+  assert.equal(machine.hostHasPendingChanges('remote-a'), false)
+
+  // Switching back to remote-a confirms remote-a's succeeded draft was cleared
+  machine.applyIncomingState(remoteState, false)
+  assert.equal(machine.getModifiedBots().length, 0)
+})
+
+test('remote host offline transition preserves uncommitted explicit drafts, blocks submission while offline, and reconciles on recovery', async () => {
+  const rpcCalls: Array<{ method: string; payload: unknown }> = []
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request(method: string, payload?: unknown) {
+          rpcCalls.push({ method, payload })
+          return Promise.resolve({ summary: { total: 0, succeeded: 0, failed: 0, skipped: 0, results: [] }, state: null })
+        }
+      }
+    }
+  })
+
+  const onlineInitial = {
+    activeHostId: 'env:remote-b',
+    activeHost: { id: 'env:remote-b', kind: 'remote', label: 'Remote B', writable: true, online: true },
+    bots: [
+      { id: 'b1', name: 'bot-keep', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, configReadable: true },
+      { id: 'b2', name: 'bot-converged', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, configReadable: true },
+      { id: 'b3', name: 'bot-removed', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const offlineSnapshot = {
+    activeHostId: 'env:remote-b',
+    activeHost: { id: 'env:remote-b', kind: 'remote', label: 'Remote B', writable: true, online: false },
+    bots: [],
+    presets: []
+  }
+  const onlineRecovered = {
+    activeHostId: 'env:remote-b',
+    activeHost: { id: 'env:remote-b', kind: 'remote', label: 'Remote B', writable: true, online: true },
+    bots: [
+      // Still differs from staged draft -> MUST be preserved
+      { id: 'b1', name: 'bot-keep', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, configReadable: true },
+      // Converged on server to match staged draft -> MUST be pruned on recovery
+      { id: 'b2', name: 'bot-converged', current: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' }, configReadable: true }
+      // `bot-removed` genuinely no longer exists -> MUST be pruned on recovery
+    ],
+    presets: []
+  }
+
+  // 1. Stage explicit drafts while online
+  machine.applyIncomingState(onlineInitial, false)
+  machine.setExplicitEdit('bot-keep', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+  machine.setExplicitEdit('bot-converged', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  machine.setExplicitEdit('bot-removed', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' })
+  assert.equal(machine.getModifiedBots().length, 3)
+
+  // 2. Host goes temporarily offline (online: false, bots: []): drafts stay preserved, submission blocked
+  machine.applyIncomingState(offlineSnapshot, false)
+  assert.equal(machine.getModifiedBots().length, 0)
+  assert.equal(machine.hostHasPendingChanges('env:remote-b'), true)
+  await machine.executeApplyChanges()
+  assert.equal(rpcCalls.length, 0)
+
+  // 3. Host returns online: preserved draft for bot-keep survives, converged & removed bots reconcile cleanly
+  machine.applyIncomingState(onlineRecovered, false)
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['bot-keep'])
+  assert.deepEqual(machine.getEffectiveTarget(onlineRecovered.bots[0]!), {
+    agent: 'codex',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent'
+  })
+  assert.equal(machine.hostHasPendingChanges('env:remote-b'), true)
+})
+
+test('mid-apply offline safety rejects offline remote hosts fast and preserves ok:false skipped drafts in panel', async () => {
+  // 1. Worker applyChanges fails fast with host_offline and zero setBotConfig writes when remote host is offline
+  const localHost: HostSummary = {
+    id: LOCAL_HOST_ID,
+    label: 'Local-Mac',
+    kind: 'local',
+    environmentSelector: null,
+    source: 'local',
+    botCount: 1,
+    online: true,
+    writable: true
+  }
+  const offlineRemoteHost: HostSummary = {
+    id: 'env:offline-node',
+    label: 'Offline Node',
+    kind: 'remote',
+    environmentSelector: 'offline-node',
+    source: 'environment',
+    botCount: 0,
+    online: false,
+    writable: true
+  }
+  let writeCalls = 0
+  const backend: OrcaBackend = {
+    async listBots() {
+      return { bots: createSampleBots().slice(0, 1), warnings: [] }
+    },
+    async listHosts() {
+      return {
+        hosts: [localHost, offlineRemoteHost],
+        localBots: createSampleBots().slice(0, 1),
+        remoteBotsByHost: { 'env:offline-node': [] },
+        warnings: []
+      }
+    },
+    async listCatalog() {
+      return { engines: createSampleCatalog(), warnings: [] }
+    },
+    async listUsage() {
+      return { usage: {}, warnings: [] }
+    },
+    async setBotConfig() {
+      writeCalls += 1
+    },
+    async openBotHome() {
+      return { opened: true, mode: 'new_window' }
+    },
+    async openPanel() {}
+  }
+
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, backend) },
+    { host }
+  )
+
+  await assert.rejects(
+    () =>
+      worker.request('switcher.applyChanges', {
+        hostId: 'env:offline-node',
+        locale: 'en-US',
+        changes: {
+          'remote-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+        }
+      }),
+    (err: unknown) => (err as { code?: string })?.code === 'host_offline'
+  )
+  assert.equal(writeCalls, 0)
+  await worker.deactivate()
+
+  // 2. Panel executeApplyChanges preserves `ok: false, skipped: true` drafts while clearing `ok: true` (including `ok: true, skipped: true`)
+  const state = {
+    activeHostId: 'env:remote-c',
+    activeHost: { id: 'env:remote-c', kind: 'remote', label: 'Remote C', writable: true, online: true },
+    bots: [
+      { id: 'c1', name: 'bot-applied', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, configReadable: true },
+      { id: 'c2', name: 'bot-unchanged', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, configReadable: true },
+      { id: 'c3', name: 'bot-missing', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request() {
+          return Promise.resolve({
+            summary: {
+              total: 3,
+              succeeded: 1,
+              failed: 0,
+              skipped: 2,
+              hostId: 'env:remote-c',
+              results: [
+                { botName: 'bot-applied', ok: true },
+                { botName: 'bot-unchanged', ok: true, skipped: true },
+                { botName: 'bot-missing', ok: false, skipped: true, error: 'Bot not found' }
+              ]
+            },
+            state
+          })
+        }
+      }
+    }
+  })
+
+  machine.applyIncomingState(state, false)
+  machine.setExplicitEdit('bot-applied', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  machine.setExplicitEdit('bot-unchanged', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' })
+  machine.setExplicitEdit('bot-missing', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+  await machine.executeApplyChanges()
+
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['bot-missing'])
+
+  // 3. Confirm modal disables confirm-apply button when !canWrite
+  const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
+  assert.match(html, /data-action="confirm-apply"\s+\$\{applying \|\| !canWrite \? 'disabled' : ''\}/)
 })

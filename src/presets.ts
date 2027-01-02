@@ -12,10 +12,24 @@ export function cloneBotConfig(cfg: BotConfig): BotConfig {
   }
 }
 
+function setOwnProp<T>(obj: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  })
+}
+
+function getOwnProp<T>(obj: Record<string, T> | null | undefined, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object') return undefined
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined
+}
+
 export function clonePreset(preset: Preset): Preset {
   const entries: Record<string, BotConfig> = {}
   for (const [botName, cfg] of Object.entries(preset.entries)) {
-    entries[botName] = cloneBotConfig(cfg)
+    setOwnProp(entries, botName, cloneBotConfig(cfg))
   }
   const cloned: Preset = {
     id: preset.id,
@@ -47,7 +61,7 @@ function normalizeEntries(raw: unknown): Record<string, BotConfig> {
     const model = typeof val.model === 'string' ? val.model.trim() : ''
     const effort = typeof val.effort === 'string' ? val.effort.trim() : ''
     if (!agent) continue
-    entries[botName] = { agent, model, effort }
+    setOwnProp(entries, botName, { agent, model, effort })
   }
   return entries
 }
@@ -102,7 +116,7 @@ export function findMatchingPreset(bots: readonly BotInfo[], presets: readonly P
   if (bots.length === 0) return null
   for (const preset of presets) {
     const matchedAll = bots.every((bot) => {
-      const entry = preset.entries[bot.name]
+      const entry = getOwnProp(preset.entries, bot.name)
       return entry !== undefined && sameBotConfig(bot.current, entry)
     })
     if (matchedAll) return preset
