@@ -51,6 +51,9 @@
   --checkbox-bg: #ffffff;
   --dot-off: #e9eaf2;
   --dot-auto-border: #b8bdd4;
+  --lv5: #c84b9e;
+  --lv6: #7c4dff;
+  --lv7: linear-gradient(135deg, #5849d9, #0891b2);
 
   --quota-bg: linear-gradient(112deg, #f7f7ff, #f2f2fe);
   --quota-border: transparent;
@@ -153,6 +156,9 @@ html.dark {
   --checkbox-bg: #1c2030;
   --dot-off: rgba(255, 255, 255, 0.13);
   --dot-auto-border: rgba(255, 255, 255, 0.28);
+  --lv5: #e274bd;
+  --lv6: #a084ff;
+  --lv7: linear-gradient(135deg, #8a80ff, #22d3ee);
 
   --quota-bg: linear-gradient(112deg, rgba(98, 83, 229, 0.16), rgba(88, 73, 217, 0.10));
   --quota-border: rgba(138, 128, 255, 0.18);
@@ -714,6 +720,7 @@ input::placeholder { color: var(--placeholder); }
   border-bottom: 1px solid var(--line);
 }
 .away .row { grid-template-columns: 5% 1fr 6% 38%; }
+.away.awayReadable .row { grid-template-columns: 4% 1.25fr 1.2fr 5% 1.15fr; }
 .bot { height: var(--rh); transition: background .12s; }
 .bot:hover { background: var(--row-hover); }
 .bot.selected { background: var(--row-selected); }
@@ -797,6 +804,25 @@ input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate {
   font-weight: 500;
   flex-shrink: 0;
 }
+.autoOverrideBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-fg);
+  font-weight: 550;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.autoOverrideBadge em {
+  font-style: normal;
+  font-weight: 620;
+}
 .appliedTag {
   font-size: 11px;
   color: var(--accent-soft-text);
@@ -821,24 +847,25 @@ input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate {
 
 .config {
   display: grid;
-  grid-template-columns: 17px minmax(0, 1fr) 35px;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
   gap: 5px;
   flex: 1;
   min-width: 0;
   width: 100%;
-  max-width: 204px;
+  max-width: 224px;
   font-size: 13px;
   align-items: center;
 }
 .model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 4 semantic color-coded effort dots */
+/* Dynamic semantic color-coded effort dots (4-dot classic scale + 5..7-dot extended scale) */
 .effort {
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
   gap: 3px;
-  width: 33px;
+  min-width: 33px;
+  width: auto;
   flex-shrink: 0;
 }
 .effort b {
@@ -849,6 +876,17 @@ input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate {
   flex: none;
   display: block;
 }
+.effort[data-dots="5"],
+.effort[data-dots="6"],
+.effort[data-dots="7"] {
+  gap: 2px;
+}
+.effort[data-dots="5"] b,
+.effort[data-dots="6"] b,
+.effort[data-dots="7"] b {
+  width: 5px;
+  height: 5px;
+}
 .effort.lv0 b {
   background: transparent;
   border: 1px dashed var(--dot-auto-border);
@@ -857,6 +895,9 @@ input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate {
 .lv2 .on { background: #39b49e; }
 .lv3 .on { background: #f5aa53; }
 .lv4 .on { background: #df7163; }
+.lv5 .on { background: var(--lv5); }
+.lv6 .on { background: var(--lv6); }
+.lv7 .on { background: var(--lv7); }
 
 .arrow { display: flex; justify-content: center; color: var(--accent-arrow); }
 .arrow button { width: 100%; min-height: 24px; color: var(--accent-arrow); }
@@ -953,6 +994,20 @@ input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate {
 }
 .peek p { margin: 7px 0; }
 .peek .peekSub { font-size: 11px; color: var(--sub); margin: -3px 0 8px; }
+.peek .peekWarn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 0 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-fg);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.peek .peekWarn svg { margin-top: 2px; }
 .peek .peekAction { margin-top: 6px; padding: 0 4px; font-weight: 520; }
 
 /* 3-in-1 Model & Effort Picker */
@@ -1033,6 +1088,7 @@ input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate {
   color: var(--muted);
 }
 .slider div button { min-height: 22px; padding: 0 6px; font-size: 11.5px; }
+.slider div.dense button { padding: 0 3px; font-size: 10.5px; }
 .picker .primary { width: 100%; }
 
 /* Native Dialog Modal */
@@ -1045,6 +1101,20 @@ dialog::backdrop {
 .modal { padding: 18px; }
 .modal .pickhead { font-size: 16px; }
 .modal p { margin: 12px 0; }
+.modalWarn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 10px 0 12px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.modalWarn svg { margin-top: 2px; }
 .actions { justify-content: flex-end; margin-top: 18px; gap: 10px; }
 .actions button:not(.primary) { padding: 0 12px; }
 .saved, .change {
@@ -1091,7 +1161,8 @@ dialog::backdrop {
   .quotaTitle { gap: 5px; }
   .filters { gap: 2px; }
   .row { grid-template-columns: 28px 1.1fr .68fr 1.15fr 4.5% 1.18fr; }
-  .config { gap: 5px; grid-template-columns: 17px minmax(0, 1fr) 33px; }
+  .away.awayReadable .row { grid-template-columns: 28px 1.15fr 1.15fr 4.5% 1.18fr; }
+  .config { gap: 5px; grid-template-columns: 17px minmax(0, 1fr) auto; }
   .now { padding-left: 20px; }
   .target { gap: 6px; }
   .tokens { gap: 4px; }
@@ -1127,9 +1198,11 @@ dialog::backdrop {
   .quotaWrap:nth-child(3) { display: none; }
   .quotaWrap + .quotaWrap { padding-left: 14px; }
   .row { grid-template-columns: 26px 1.1fr 92px 1.1fr 27px 1.15fr; }
+  .away.awayReadable .row { grid-template-columns: 26px 1.1fr 1.1fr 27px 1.15fr; }
   .now { padding-left: 14px; }
   .config { grid-template-columns: 16px minmax(0, 1fr); gap: 4px 5px; }
-  .config .effort { grid-column: 2; width: 33px; }
+  .config .effort { grid-column: 2; width: auto; }
+  .autoOverrideBadge .autoOverrideText { display: none; }
   .target { height: 42px; padding: 0 4px; gap: 2px; }
   .targetTitle { padding-left: 4px; }
   .identity, .bot .tokens { font-size: 13px; }
@@ -1156,6 +1229,7 @@ dialog::backdrop {
   .batch { gap: 8px; font-size: 12px; }
   .batch button { padding: 0 5px; }
   .row { grid-template-columns: 23px 1fr 86px 1.04fr 22px 1.15fr; }
+  .away.awayReadable .row { grid-template-columns: 23px 1fr 1.04fr 22px 1.15fr; }
   .identity { gap: 3px; }
   .avatar { width: 26px; height: 26px; }
   .config { font-size: 12.5px; gap: 4px 3px; }
@@ -1445,31 +1519,173 @@ dialog::backdrop {
     return stripModelBrandPrefix(full) || full;
   }
 
-  function getEffortMeta(effortVal) {
-    const raw = String(effortVal || '').trim();
+  const CANONICAL_EFFORTS = {
+    off: { rank: 0, label: 'Off', fullLabel: 'Off' },
+    none: { rank: 0, label: 'Off', fullLabel: 'Off' },
+    minimal: { rank: 1, label: 'Low', fullLabel: 'Low' },
+    low: { rank: 1, label: 'Low', fullLabel: 'Low' },
+    medium: { rank: 2, label: 'Med', fullLabel: 'Medium' },
+    med: { rank: 2, label: 'Med', fullLabel: 'Medium' },
+    normal: { rank: 2, label: 'Med', fullLabel: 'Medium' },
+    high: { rank: 3, label: 'High', fullLabel: 'High' },
+    xhigh: { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+    extra: { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+    extra_high: { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+    'extra-high': { rank: 4, label: 'Extra', fullLabel: 'Extra high' },
+    max: { rank: 5, label: 'Max', fullLabel: 'Max' },
+    highest: { rank: 5, label: 'Max', fullLabel: 'Max' },
+    ultra: { rank: 6, label: 'Ultra', fullLabel: 'Ultra' },
+    persistent: { rank: 7, label: 'Persist', fullLabel: 'Persistent' }
+  };
+
+  function getEffortMeta(effortVal, modelEfforts) {
+    const raw = String(effortVal ?? '').trim();
     const lower = raw.toLowerCase();
-    if (!lower) return { level: 0, label: 'Auto' };
-    if (lower === 'off' || lower === 'none') return { level: 0, label: 'Off' };
-    if (lower === 'minimal' || lower === 'low') return { level: 1, label: 'Low' };
-    if (lower === 'medium' || lower === 'med' || lower === 'normal') return { level: 2, label: 'Med' };
-    if (lower === 'high') return { level: 3, label: 'High' };
-    if (lower === 'max' || lower === 'highest') return { level: 4, label: 'Max' };
-    if (lower === 'xhigh' || lower === 'extra' || lower === 'extra_high' || lower === 'extra-high') {
-      return { level: 4, label: 'Extra' };
+    if (!lower) return { level: 0, totalDots: 4, label: 'Auto', fullLabel: 'Auto' };
+    if (lower === 'off' || lower === 'none') return { level: 0, totalDots: 4, label: 'Off', fullLabel: 'Off' };
+
+    const activeEfforts = [];
+    if (Array.isArray(modelEfforts)) {
+      for (const item of modelEfforts) {
+        const val = typeof item === 'string' ? item.trim() : String((item && item.value) ?? '').trim();
+        const low = val.toLowerCase();
+        if (!low || low === 'off' || low === 'none') continue;
+        const lbl = typeof item === 'string' ? val : (String((item && item.label) ?? '').trim() || val);
+        activeEfforts.push({ value: val, lower: low, label: lbl });
+      }
     }
-    return { level: 2, label: raw.charAt(0).toUpperCase() + raw.slice(1) };
+
+    const canonical = CANONICAL_EFFORTS[lower];
+    const idx = activeEfforts.findIndex((entry) => entry.lower === lower);
+    const matchedOpt = idx >= 0 ? activeEfforts[idx] : null;
+    const fallbackTitle = raw.charAt(0).toUpperCase() + raw.slice(1);
+    const fullLabel = canonical
+      ? canonical.fullLabel
+      : (matchedOpt && matchedOpt.label ? matchedOpt.label : fallbackTitle);
+    const label = canonical
+      ? canonical.label
+      : (fullLabel.length > 9 ? fullLabel.slice(0, 8) + '…' : fullLabel);
+
+    if (activeEfforts.length > 0 && idx >= 0) {
+      let hasXhigh = false;
+      let maxCanonicalRank = 0;
+      for (const entry of activeEfforts) {
+        const c = CANONICAL_EFFORTS[entry.lower];
+        if (c) {
+          if (c.rank === 4) hasXhigh = true;
+          if (c.rank > maxCanonicalRank) maxCanonicalRank = c.rank;
+        }
+      }
+      const isClassicFourTier = activeEfforts.length <= 4 && !hasXhigh && maxCanonicalRank <= 5;
+      if (isClassicFourTier) {
+        const level = canonical ? (canonical.rank === 5 ? 4 : canonical.rank) : Math.min(4, Math.max(1, idx + 1));
+        return { level, totalDots: 4, label, fullLabel };
+      }
+      if (activeEfforts.length > 7) {
+        const level = Math.min(7, Math.max(1, Math.round(((idx + 1) / activeEfforts.length) * 7)));
+        return { level, totalDots: 7, label, fullLabel };
+      }
+      const totalDots = Math.min(7, Math.max(4, activeEfforts.length, maxCanonicalRank));
+      if (canonical) {
+        const level = Math.min(totalDots, Math.max(1, canonical.rank));
+        return { level, totalDots, label, fullLabel };
+      }
+      const level = totalDots === activeEfforts.length
+        ? idx + 1
+        : Math.min(totalDots, Math.max(1, Math.round(((idx + 1) / activeEfforts.length) * totalDots)));
+      return { level, totalDots, label, fullLabel };
+    }
+
+    if (canonical) {
+      const level = canonical.rank;
+      const totalDots = Math.min(7, Math.max(4, level));
+      return { level, totalDots, label, fullLabel };
+    }
+    return { level: 2, totalDots: 4, label, fullLabel };
   }
 
-  function shortEffortLabel(opt) {
+  function shortEffortLabel(opt, modelEfforts) {
     const val = typeof opt === 'string' ? opt : (opt && opt.value) || '';
-    const meta = getEffortMeta(val);
+    const meta = getEffortMeta(val, modelEfforts);
     return meta.label;
+  }
+
+  function getModelEfforts(cfg) {
+    if (!cfg || !cfg.agent) return undefined;
+    const m = findModel(cfg.agent, cfg.model);
+    return m && Array.isArray(m.efforts) && m.efforts.length > 0 ? m.efforts : undefined;
   }
 
   function formatConfigSummary(cfg) {
     if (!cfg || !cfg.agent) return t('未设置', 'Not set');
-    const eff = getEffortMeta(cfg.effort);
-    return `${shortEngineName(cfg.agent, fullEngineName(cfg.agent))} · ${compactModelLabel(cfg)} · ${eff.label}`;
+    const eff = getEffortMeta(cfg.effort, getModelEfforts(cfg));
+    return `${shortEngineName(cfg.agent, fullEngineName(cfg.agent))} · ${compactModelLabel(cfg)} · ${eff.fullLabel}`;
+  }
+
+  function formatAutomationOverrideNames(ov) {
+    if (!ov || !Array.isArray(ov.names) || !ov.names.length) return '';
+    const joined = ov.names.join(isZh() ? '、' : ', ');
+    if (ov.count > ov.names.length) {
+      return isZh()
+        ? `${joined} 等 ${ov.count} 项`
+        : `${joined} (+${ov.count - ov.names.length} more)`;
+    }
+    return joined;
+  }
+
+  function formatAutomationOverridesTitle(ov) {
+    if (!ov || !ov.count) return '';
+    const names = formatAutomationOverrideNames(ov);
+    return isZh()
+      ? `${ov.count} 个已启用定时任务独立锁定引擎或模型（修改 Bot 默认配置不会覆盖它们）${names ? '：' + names : ''}`
+      : `${ov.count} enabled ${ov.count === 1 ? 'automation locks' : 'automations lock'} a different engine or model (changing bot default will not modify them)${names ? ': ' + names : ''}`;
+  }
+
+  function formatAutomationOverridesPeek(ov) {
+    if (!ov || !ov.count) return '';
+    const names = formatAutomationOverrideNames(ov);
+    return isZh()
+      ? `${ov.count} 个定时任务独立覆盖默认配置（修改默认不生效）${names ? '：' + names : ''}`
+      : `${ov.count} ${ov.count === 1 ? 'automation overrides' : 'automations override'} bot default (unaffected by default changes)${names ? ': ' + names : ''}`;
+  }
+
+  function renderAutomationOverrideBadge(ov) {
+    if (!ov || !ov.count) return '';
+    return `<span class="autoOverrideBadge" title="${esc(formatAutomationOverridesTitle(ov))}">${svgIcon('clock', 10)}<em>${ov.count}</em><span class="autoOverrideText">${esc(t('定时覆盖', 'auto'))}</span></span>`;
+  }
+
+  function toStrictJson(value) {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+      return value;
+    }
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : null;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => (item === undefined ? null : toStrictJson(item)));
+    }
+    if (typeof value === 'object' && value !== null) {
+      const out = {};
+      for (const key of Object.keys(value)) {
+        const val = value[key];
+        if (val === undefined) continue;
+        Object.defineProperty(out, key, {
+          value: toStrictJson(val),
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      }
+      return out;
+    }
+    return null;
+  }
+
+  function requestWorker(method, payload) {
+    if (payload === undefined) {
+      return window.orca.plugin.request(method);
+    }
+    return window.orca.plugin.request(method, toStrictJson(payload));
   }
 
   function sameBotConfig(a, b) {
@@ -1576,6 +1792,7 @@ dialog::backdrop {
   let updateActionFeedback = null; // { status, message }
 
   const draftByHost = Object.create(null);
+  const pendingCountByHost = Object.create(null);
   const selectedByHost = Object.create(null);
   const filterByHost = Object.create(null);
   const queryByHost = Object.create(null);
@@ -1597,6 +1814,12 @@ dialog::backdrop {
   }
   function isLocalHost() {
     return !appState.activeHost || appState.activeHost.kind === 'local';
+  }
+  function isBotConfigReadable(bot, local = isLocalHost()) {
+    return Boolean(bot && (local || (bot.configReadable && bot.current && bot.current.agent)));
+  }
+  function hasReadableRemoteBots(bots = appState.bots) {
+    return !isLocalHost() && (bots || []).some((b) => Boolean(b.configReadable && b.current && b.current.agent));
   }
   function getDraft(hid = hostId()) {
     if (!draftByHost[hid]) draftByHost[hid] = Object.create(null);
@@ -1644,20 +1867,25 @@ dialog::backdrop {
     const prevBotsByName = new Map((appState.activeHostId === hid ? appState.bots : []).map((b) => [b.name, b]));
     const nextDraft = Object.create(null);
     const isLocal = !nextState.activeHost || nextState.activeHost.kind === 'local';
+    let pendingCount = 0;
 
     for (const bot of nextState.bots || []) {
       const oldBot = prevBotsByName.get(bot.name);
       const prevStaged = prevDraft[bot.name];
-      if (isLocal) {
-        const hadPendingChange = !resetDraft && oldBot && prevStaged && !sameBotConfig(oldBot.current, prevStaged);
+      const readable = isLocal || Boolean(bot.configReadable && bot.current && bot.current.agent);
+      if (readable) {
+        const hadPendingChange = !resetDraft && oldBot && prevStaged && prevStaged.agent && !sameBotConfig(oldBot.current, prevStaged);
         nextDraft[bot.name] = hadPendingChange ? cloneCfg(prevStaged) : cloneCfg(bot.current);
+        if (!sameBotConfig(bot.current, nextDraft[bot.name])) pendingCount += 1;
       } else {
         if (!resetDraft && prevStaged && prevStaged.agent) {
           nextDraft[bot.name] = cloneCfg(prevStaged);
+          pendingCount += 1;
         }
       }
     }
     draftByHost[hid] = nextDraft;
+    pendingCountByHost[hid] = pendingCount;
 
     // Clean selected IDs that no longer exist
     const validNames = new Set((nextState.bots || []).map((b) => b.name));
@@ -1667,18 +1895,18 @@ dialog::backdrop {
   function getModifiedBots() {
     const draft = getDraft();
     const local = isLocalHost();
-    return (appState.bots || []).filter((bot) => {
+    const modified = (appState.bots || []).filter((bot) => {
       const d = draft[bot.name];
       if (!d || !d.agent) return false;
-      return local ? !sameBotConfig(bot.current, d) : true;
+      return isBotConfigReadable(bot, local) ? !sameBotConfig(bot.current, d) : true;
     });
+    pendingCountByHost[hostId()] = modified.length;
+    return modified;
   }
 
   function hostHasPendingChanges(hid) {
-    const d = draftByHost[hid];
-    if (!d) return false;
     if (hid === hostId()) return getModifiedBots().length > 0;
-    return Object.values(d).some((cfg) => cfg && cfg.agent);
+    return (pendingCountByHost[hid] || 0) > 0;
   }
 
   function findMatchingPreset(mapByName) {
@@ -1694,10 +1922,12 @@ dialog::backdrop {
   }
 
   function getActiveModelGroups() {
-    if (!isLocalHost()) return [];
+    const local = isLocalHost();
+    if (!local && !hasReadableRemoteBots()) return [];
     const bots = appState.bots || [];
     const byAgent = new Map();
     for (const bot of bots) {
+      if (!isBotConfigReadable(bot, local)) continue;
       const aid = (bot.current && bot.current.agent) || '';
       if (!aid) continue;
       if (!byAgent.has(aid)) {
@@ -1752,12 +1982,13 @@ dialog::backdrop {
         if (filter.model !== undefined && filter.model !== null && bot.current.model !== filter.model) return false;
       }
       if (query) {
+        const readable = isBotConfigReadable(bot, local);
         const hay = [
           bot.name,
           bot.tag,
           bot.specialty,
           bot.soulSummary,
-          local && bot.current ? `${shortEngineName(bot.current.agent)} ${fullEngineName(bot.current.agent)} ${fullModelLabel(bot.current)} ${bot.current.model} ${bot.current.effort}` : '',
+          readable && bot.current ? `${shortEngineName(bot.current.agent)} ${fullEngineName(bot.current.agent)} ${fullModelLabel(bot.current)} ${bot.current.model} ${bot.current.effort}` : '',
           draft[bot.name] ? `${shortEngineName(draft[bot.name].agent)} ${fullEngineName(draft[bot.name].agent)} ${fullModelLabel(draft[bot.name])} ${draft[bot.name].model} ${draft[bot.name].effort}` : ''
         ].join(' ').toLowerCase();
         if (!hay.includes(query)) return false;
@@ -1836,7 +2067,7 @@ dialog::backdrop {
     renderApp();
 
     try {
-      const nextState = await window.orca.plugin.request('switcher.getState', {
+      const nextState = await requestWorker('switcher.getState', {
         hostId: targetHostId,
         refreshCatalog: isManualRefresh,
         locale: getPanelLocaleTag()
@@ -1867,7 +2098,7 @@ dialog::backdrop {
     if (pickerState) pickerState.syncing = true;
     renderFloating();
     try {
-      const res = await window.orca.plugin.request('switcher.refreshCatalog', {
+      const res = await requestWorker('switcher.refreshCatalog', {
         hostId: hostId(),
         locale: getPanelLocaleTag()
       });
@@ -1891,25 +2122,28 @@ dialog::backdrop {
     const modified = getModifiedBots();
     if (!modified.length) return;
     const draft = getDraft();
-    const changes = Object.create(null);
+    const changes = {};
     for (const bot of modified) {
       changes[bot.name] = cloneCfg(draft[bot.name]);
     }
     const matchedPreset = findMatchingPreset(draft);
+    const payload = {
+      hostId: hostId(),
+      changes,
+      locale: getPanelLocaleTag()
+    };
+    if (matchedPreset && matchedPreset.name) {
+      payload.presetName = matchedPreset.name;
+    }
     applying = true;
     renderModal();
 
     try {
-      const res = await window.orca.plugin.request('switcher.applyChanges', {
-        hostId: hostId(),
-        changes,
-        presetName: matchedPreset ? matchedPreset.name : undefined,
-        locale: getPanelLocaleTag()
-      });
+      const res = await requestWorker('switcher.applyChanges', payload);
       activeModal = null;
       if (res && res.state) {
         workerOrcaUiLanguage = res.state.orcaUiLanguage || workerOrcaUiLanguage;
-        // On remote host, clear staged drafts for succeeded bots
+        // On remote host, clear staged drafts for succeeded bots so readable bots re-sync and write-only bots clear
         if (!isLocalHost() && res.summary && Array.isArray(res.summary.results)) {
           const curDraft = getDraft();
           for (const item of res.summary.results) {
@@ -1946,14 +2180,14 @@ dialog::backdrop {
 
   async function saveCurrentPreset(name, overwrite) {
     const draft = getDraft();
-    const entries = Object.create(null);
+    const entries = {};
     for (const bot of appState.bots || []) {
       const cfg = draft[bot.name];
       if (cfg && cfg.agent) entries[bot.name] = cloneCfg(cfg);
     }
     if (!Object.keys(entries).length) return;
     try {
-      const res = await window.orca.plugin.request('switcher.savePreset', {
+      const res = await requestWorker('switcher.savePreset', {
         hostId: hostId(),
         name,
         entries,
@@ -1978,7 +2212,7 @@ dialog::backdrop {
 
   async function deleteSavedPreset(preset) {
     try {
-      const res = await window.orca.plugin.request('switcher.deletePreset', {
+      const res = await requestWorker('switcher.deletePreset', {
         hostId: hostId(),
         id: preset.id,
         locale: getPanelLocaleTag()
@@ -1996,7 +2230,7 @@ dialog::backdrop {
   async function openBotHome(bot) {
     cancelPeek();
     try {
-      await window.orca.plugin.request('switcher.openBotHome', {
+      await requestWorker('switcher.openBotHome', {
         botName: bot.name,
         homeChatId: bot.homeChatId || null,
         locale: getPanelLocaleTag()
@@ -2027,7 +2261,7 @@ dialog::backdrop {
     checkingUpdate = true;
     renderFloating();
     try {
-      const info = await window.orca.plugin.request('switcher.checkUpdate', {
+      const info = await requestWorker('switcher.checkUpdate', {
         force: Boolean(force),
         locale: getPanelLocaleTag()
       });
@@ -2048,7 +2282,7 @@ dialog::backdrop {
     updateActionFeedback = null;
     renderFloating();
     try {
-      const res = await window.orca.plugin.request('switcher.performUpdate', {
+      const res = await requestWorker('switcher.performUpdate', {
         locale: getPanelLocaleTag()
       });
       if (res && typeof res === 'object') {
@@ -2154,13 +2388,15 @@ dialog::backdrop {
   }
 
   /* ========= HTML Fragment Builders ========= */
-  function renderEffortDots(effortVal) {
-    const meta = getEffortMeta(effortVal);
+  function renderEffortDots(effortVal, modelEfforts) {
+    const meta = getEffortMeta(effortVal, modelEfforts);
+    const total = meta.totalDots || 4;
     let dots = '';
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= total; i++) {
       dots += `<b class="${i <= meta.level ? 'on' : ''}"></b>`;
     }
-    return `<span class="effort lv${meta.level}" aria-label="${esc(meta.label)}">${dots}</span>`;
+    const labelText = meta.level > 0 ? `${meta.fullLabel} (${meta.level}/${total})` : meta.fullLabel;
+    return `<span class="effort lv${meta.level}" data-dots="${total}" aria-label="${esc(labelText)}" title="${esc(labelText)}">${dots}</span>`;
   }
 
   function renderConfigCell(cfg) {
@@ -2168,7 +2404,7 @@ dialog::backdrop {
       return `<span class="targetPlaceholder">${esc(t('选择模型', 'Choose model'))}</span>`;
     }
     const modelStr = compactModelLabel(cfg);
-    return `<span class="config">${engineLogoHtml(cfg.agent, 17)}<span class="model">${esc(modelStr)}</span>${renderEffortDots(cfg.effort)}</span>`;
+    return `<span class="config">${engineLogoHtml(cfg.agent, 17)}<span class="model">${esc(modelStr)}</span>${renderEffortDots(cfg.effort, getModelEfforts(cfg))}</span>`;
   }
 
   function renderAvatarHtml(bot) {
@@ -2220,16 +2456,23 @@ dialog::backdrop {
   function renderQuotaStripHtml() {
     if (!isLocalHost()) {
       const host = appState.activeHost;
+      const remoteReadable = hasReadableRemoteBots();
       const badge = !host.online
         ? t('远端主机离线', 'Remote · offline')
         : !host.writable
           ? t('远端只读客户端', 'Remote · read only')
-          : t('远端仅写入', 'Remote · write only');
+          : remoteReadable
+            ? t('远端 · 实时配置', 'Remote · live config')
+            : t('远端仅写入', 'Remote · write only');
       const desc = !host.online
         ? t('暂无法连接远端主机，请检查配对状态后刷新。', 'Remote host is unreachable. Check pairing status and refresh.')
         : !host.writable
-          ? t('已连接客户端暂不支持远程写入；引擎配额与实时配置仅本机可读。', 'Connected clients are read-only; quotas and live settings are local-only.')
-          : t('引擎配额与实时配置仅本机可读，无法回读配置与用量，请在远端核实。', 'Quotas and live settings are local-only. Verify changes on the remote host.');
+          ? (remoteReadable
+            ? t('已连接客户端暂不支持远程写入；已同步远端当前配置，引擎配额仅本机可读。', 'Connected clients are read-only; live bot configs are synced below, quotas are local-only.')
+            : t('已连接客户端暂不支持远程写入；引擎配额与实时配置仅本机可读。', 'Connected clients are read-only; quotas and live settings are local-only.'))
+          : (remoteReadable
+            ? t('已从远端同步 Bot 当前默认配置；引擎配额与今日 Token 仍仅本机可读。', 'Current bot defaults are synced from the remote host; quotas and daily tokens are local-only.')
+            : t('引擎配额与实时配置仅本机可读，无法回读配置与用量，请在远端核实。', 'Quotas and live settings are local-only. Verify changes on the remote host.'));
       return `<section class="remote" id="remoteStrip">
         <b>${svgIcon('lock', 16)}${esc(badge)}</b>
         <p>${esc(desc)}${appState.catalogFallback ? ` · ${esc(t('使用本机模型目录', 'Using local model catalog'))}` : ''}</p>
@@ -2323,6 +2566,8 @@ dialog::backdrop {
     const local = isLocalHost();
     const host = appState.activeHost || { id: LOCAL_HOST_ID, label: 'Local', kind: 'local', writable: true, online: true };
     const bots = appState.bots || [];
+    const remoteReadable = hasReadableRemoteBots(bots);
+    const showCurrentColumn = local || remoteReadable;
     const draft = getDraft();
     const selected = getSelected();
     const filter = getFilter();
@@ -2342,9 +2587,9 @@ dialog::backdrop {
     const currentMap = Object.create(null);
     for (const b of bots) currentMap[b.name] = b.current;
     const matchedDraftPreset = findMatchingPreset(draft);
-    const matchedCurrentPreset = local ? findMatchingPreset(currentMap) : null;
+    const matchedCurrentPreset = showCurrentColumn ? findMatchingPreset(currentMap) : null;
     const presetLabel = (modifiedCount > 0 ? matchedDraftPreset : matchedCurrentPreset)?.name
-      || (local || modifiedCount > 0 ? t('自定义', 'Custom') : t('选择方案', 'Presets'));
+      || (showCurrentColumn || modifiedCount > 0 ? t('自定义', 'Custom') : t('选择方案', 'Presets'));
 
     const modelGroups = getActiveModelGroups();
     const activeFilterGroup = (filter && typeof filter === 'object' && filter.agent)
@@ -2395,6 +2640,7 @@ dialog::backdrop {
             <b>${esc(name)}</b>
             ${bot.tag ? `<small>${esc(bot.tag)}</small>` : ''}
             ${bot.paused ? `<span class="pausedBadge">${esc(t('已暂停', 'Paused'))}</span>` : ''}
+            ${bot.automationOverrides && bot.automationOverrides.count > 0 ? renderAutomationOverrideBadge(bot.automationOverrides) : ''}
           </button>
           <button class="jump" type="button" data-action="open-bot-home" data-bot="${esc(name)}" title="${esc(t(`打开「${name}」主页`, `Open "${name}" home`))}" aria-label="${esc(t(`打开 ${name} 主页`, `Open ${name} home`))}">
             ${svgIcon('externalLink', 13)}
@@ -2402,16 +2648,17 @@ dialog::backdrop {
         : `${svgIcon('cpu', 16)}
           <b>${esc(name)}</b>
           ${bot.paused ? `<span class="pausedBadge">${esc(t('已暂停', 'Paused'))}</span>` : ''}
-          ${bot.lastApplied ? `<span class="appliedTag" title="${esc(formatConfigSummary(bot.lastApplied))}">${esc(t('刚切换', 'Applied'))} · ${esc(compactModelLabel(bot.lastApplied))}</span>` : ''}`;
+          ${!bot.configReadable && bot.lastApplied ? `<span class="appliedTag" title="${esc(formatConfigSummary(bot.lastApplied))}">${esc(t('刚切换', 'Applied'))} · ${esc(compactModelLabel(bot.lastApplied))}</span>` : ''}`;
 
       const targetAria = `${name} ${t('目标配置', 'Target configuration')}`;
       const targetTitle = targetCfg ? formatConfigSummary(targetCfg) : (bot.lastApplied ? `${t('上次下发', 'Last applied')}: ${formatConfigSummary(bot.lastApplied)}` : '');
+      const rowReadable = isBotConfigReadable(bot, local);
 
       return `<div class="row bot ${isMod ? 'modified ' : ''}${isSel ? 'selected' : ''}" data-bot-row="${esc(name)}">
         <input type="checkbox" data-action="toggle-row" data-bot="${esc(name)}" ${isSel ? 'checked' : ''} aria-label="${esc(name)}" />
         <div class="who">${whoInner}</div>
-        ${local ? `<span class="tokens ${tkMuted ? 'muted' : ''}" title="${esc(formatTokenBreakdownTitle(bot))}">${esc(tkVal)}</span>
-        <span class="now" title="${esc(formatConfigSummary(curCfg))}">${renderConfigCell(curCfg)}</span>` : ''}
+        ${local ? `<span class="tokens ${tkMuted ? 'muted' : ''}" title="${esc(formatTokenBreakdownTitle(bot))}">${esc(tkVal)}</span>` : ''}
+        ${showCurrentColumn ? (rowReadable ? `<span class="now" title="${esc(formatConfigSummary(curCfg))}">${renderConfigCell(curCfg)}</span>` : `<span class="now"><span class="targetPlaceholder">—</span></span>`) : ''}
         <span class="arrow">
           ${isMod ? `<button type="button" data-action="reset-row" data-bot="${esc(name)}" title="${esc(t(`还原 ${name}`, `Reset ${name}`))}" aria-label="${esc(t(`还原 ${name}`, `Reset ${name}`))}">
             ${svgIcon('arrowRight', 15)}
@@ -2461,8 +2708,8 @@ dialog::backdrop {
       : `<div class="filters">
           <button type="button" data-action="set-filter" data-filter="all" aria-pressed="${filter === 'all'}">${esc(t('全部', 'All'))} <span>${bots.length}</span></button>
           ${modelGroups.slice(0, 3).map((g) => `<button type="button" class="quickFilter" data-action="set-filter-agent" data-agent="${esc(g.id)}" aria-pressed="${Boolean(activeFilterGroup && activeFilterGroup.id === g.id && !activeFilterModel)}">${esc(g.name)}<span>${g.count}</span></button>`).join('')}
-          <button type="button" class="diff" data-action="set-filter" data-filter="diff" aria-pressed="${filter === 'diff'}">${esc(local ? t('变更', 'Changes') : t('待写入', 'Pending'))}<span>${modifiedCount}</span></button>
-          ${local && modelGroups.length > 0 ? `<button type="button" class="modelFilter" data-action="toggle-nav" data-nav="models" aria-label="${esc(t('按引擎与模型筛选', 'Filter by engine and model'))}" aria-expanded="${Boolean(activePop && activePop.kind === 'models')}" aria-pressed="${Boolean(activeFilterGroup)}">
+          <button type="button" class="diff" data-action="set-filter" data-filter="diff" aria-pressed="${filter === 'diff'}">${esc(showCurrentColumn ? t('变更', 'Changes') : t('待写入', 'Pending'))}<span>${modifiedCount}</span></button>
+          ${showCurrentColumn && modelGroups.length > 0 ? `<button type="button" class="modelFilter" data-action="toggle-nav" data-nav="models" aria-label="${esc(t('按引擎与模型筛选', 'Filter by engine and model'))}" aria-expanded="${Boolean(activePop && activePop.kind === 'models')}" aria-pressed="${Boolean(activeFilterGroup)}">
             ${activeFilterGroup
               ? `${engineLogoHtml(activeFilterGroup.id, 16)}<span class="chosenName">${esc(activeFilterModel ? stripModelBrandPrefix(activeFilterModel.name) : activeFilterGroup.name)}</span>`
               : esc(t('模型', 'Models'))}
@@ -2547,15 +2794,15 @@ dialog::backdrop {
         ${filtersOrBatchHtml}
       </section>
 
-      <div class="matrix ${local ? '' : 'away'}">
+      <div class="matrix ${local ? '' : (remoteReadable ? 'away awayReadable' : 'away')}">
         <div class="row headings">
           <input id="selectAllCheckbox" type="checkbox" data-action="toggle-all" aria-label="${esc(t('全选可见 Bot', 'Select visible bots'))}" ${!visibleBots.length ? 'disabled' : ''} ${allVisibleSelected ? 'checked' : ''} />
           <span>${esc(t('名称', 'Name'))}</span>
           ${local ? `<button type="button" class="tokens" data-action="toggle-sort" title="${esc(t('点击按今日 Token 排序', 'Click to sort by daily tokens'))}">
             ${esc(t('今日 Token', 'Tokens today'))}
             ${svgIcon(sortIconName, 12)}
-          </button>
-          <span class="now">
+          </button>` : ''}
+          ${showCurrentColumn ? `<span class="now">
             ${esc(t('当前默认', 'Default'))}
             <button type="button" data-action="toggle-help" aria-label="${esc(t('默认配置说明', 'About defaults'))}" title="${esc(t('默认配置与推理等级说明', 'About defaults & effort levels'))}">${svgIcon('helpCircle', 13)}</button>
           </span>` : ''}
@@ -2744,15 +2991,28 @@ dialog::backdrop {
         ${checkedStr ? `<div class="updateCheckedAt">${esc(checkedStr)}</div>` : ''}`;
     } else if (activePop.kind === 'help') {
       cls += 'details';
-      const levels = [
-        { lv: 1, label: 'Low' },
-        { lv: 2, label: 'Med' },
-        { lv: 3, label: 'High' },
-        { lv: 4, label: 'Extra' }
-      ];
-      inner = `<div>${esc(t('默认配置用于新会话和自动化。已打开的会话是否跟随取决于主机。', 'Defaults apply to new chats and automations. Open chats follow host settings.'))}</div>
+      const hasExtendedEfforts = (appState.engines || []).some((eng) =>
+        (eng.models || []).some((m) => Array.isArray(m.efforts) && m.efforts.length > 4)
+      );
+      const levels = hasExtendedEfforts
+        ? [
+            { val: 'low', label: 'Low', dots: 4, lv: 1 },
+            { val: 'medium', label: 'Med', dots: 4, lv: 2 },
+            { val: 'high', label: 'High', dots: 4, lv: 3 },
+            { val: 'xhigh', label: 'Extra', dots: 4, lv: 4 },
+            { val: 'max', label: 'Max', dots: 5, lv: 5 },
+            { val: 'ultra', label: 'Ultra', dots: 6, lv: 6 },
+            { val: 'persistent', label: 'Persist', dots: 7, lv: 7 }
+          ]
+        : [
+            { val: 'low', label: 'Low', dots: 4, lv: 1 },
+            { val: 'medium', label: 'Med', dots: 4, lv: 2 },
+            { val: 'high', label: 'High', dots: 4, lv: 3 },
+            { val: 'xhigh', label: 'Extra', dots: 4, lv: 4 }
+          ];
+      inner = `<div>${esc(t('默认配置用于新会话和未覆盖的定时任务。已打开的会话与独立锁定引擎/模型的定时任务不受影响。', 'Defaults apply to new chats and inherited automations. Open chats and automations with explicit overrides stay unchanged.'))}</div>
         <div class="legend">
-          ${levels.map((l) => `<span><span class="effort lv${l.lv}">${[1, 2, 3, 4].map((n) => `<b class="${n <= l.lv ? 'on' : ''}"></b>`).join('')}</span>${esc(l.label)}</span>`).join('')}
+          ${levels.map((l) => `<span><span class="effort lv${l.lv}" data-dots="${l.dots}">${Array.from({ length: l.dots }, (_, i) => `<b class="${i + 1 <= l.lv ? 'on' : ''}"></b>`).join('')}</span>${esc(l.label)}</span>`).join('')}
         </div>`;
     } else if (activePop.kind === 'picker' && pickerState) {
       cls += 'picker';
@@ -2835,8 +3095,8 @@ dialog::backdrop {
         ${efforts.length > 0
           ? `<div class="slider">
               <input id="pickerEffortSlider" type="range" aria-label="${esc(t('推理强度', 'Reasoning'))}" min="0" max="${Math.max(0, efforts.length - 1)}" step="1" value="${Math.max(0, effortIdx)}" style="--fill:${fillPct}%" />
-              <div>
-                ${efforts.map((ef, idx) => `<button type="button" class="${idx === Math.max(0, effortIdx) ? 'active' : ''}" data-action="picker-effort" data-effort="${esc(ef.value)}">${esc(shortEffortLabel(ef))}</button>`).join('')}
+              <div class="${efforts.length >= 6 ? 'dense' : ''}">
+                ${efforts.map((ef, idx) => `<button type="button" class="${idx === Math.max(0, effortIdx) ? 'active' : ''}" data-action="picker-effort" data-effort="${esc(ef.value)}" title="${esc(getEffortMeta(ef.value, efforts).fullLabel)}">${esc(shortEffortLabel(ef, efforts))}</button>`).join('')}
               </div>
             </div>`
           : `<div class="effortAutoNote">${esc(t('自动推理（由所选模型自行管理）', 'Auto reasoning (managed by model)'))}</div>`}
@@ -2905,6 +3165,7 @@ dialog::backdrop {
       <p><span>${esc(t('今日 Token', 'Tokens today'))}</span><b>${esc(tkMain)}</b></p>
       ${tkSub ? `<div class="peekSub">${esc(tkSub)}</div>` : ''}
       <p><span>${esc(t('活跃会话', 'Active chats'))}</span><b>${bot.chatsCount || 0}</b></p>
+      ${bot.automationOverrides && bot.automationOverrides.count > 0 ? `<div class="peekWarn">${svgIcon('clock', 13)}<span>${esc(formatAutomationOverridesPeek(bot.automationOverrides))}</span></div>` : ''}
       <button type="button" class="peekAction" data-action="open-bot-home" data-bot="${esc(bot.name)}">
         ${esc(t('打开 Bot 主页', 'Open bot home'))}
         ${svgIcon('externalLink', 13)}
@@ -2971,19 +3232,35 @@ dialog::backdrop {
     } else if (activeModal.kind === 'apply') {
       title = t('确认切换', 'Review switch');
       const local = isLocalHost();
+      const remoteReadable = hasReadableRemoteBots();
       const modified = getModifiedBots();
       const draft = getDraft();
+      const overriddenBots = local
+        ? modified.filter((bot) => bot.automationOverrides && bot.automationOverrides.count > 0)
+        : [];
+      const totalOverriddenAutos = overriddenBots.reduce(
+        (sum, bot) => sum + ((bot.automationOverrides && bot.automationOverrides.count) || 0),
+        0
+      );
 
       bodyHtml = `<p>${esc(appState.activeHost.label)} · ${modified.length} ${esc(t('个 Bot', modified.length === 1 ? 'bot' : 'bots'))}</p>
-        ${!local ? `<p>${esc(t('远端仅写入，发送后请在远端主机核实生效状态。', 'Write-only remote host. Verify changes on the remote host.'))}</p>` : ''}
+        ${!local && !remoteReadable ? `<p>${esc(t('远端仅写入，发送后请在远端主机核实生效状态。', 'Write-only remote host. Verify changes on the remote host.'))}</p>` : ''}
+        ${overriddenBots.length > 0 ? `<div class="modalWarn">${svgIcon('clock', 14)}<span>${esc(t(
+          `${overriddenBots.length} 个待修改 Bot 共关联 ${totalOverriddenAutos} 个独立锁定引擎/模型的定时任务，修改 Bot 默认配置不会改变这些定时任务。`,
+          `${overriddenBots.length} modified ${overriddenBots.length === 1 ? 'bot has' : 'bots have'} ${totalOverriddenAutos} enabled ${totalOverriddenAutos === 1 ? 'automation' : 'automations'} with explicit overrides; changing bot defaults will not alter them.`
+        ))}</span></div>` : ''}
         <div class="review">
           ${modified.map((bot) => {
             const target = draft[bot.name];
+            const showBefore = isBotConfigReadable(bot, local);
+            const beforeEff = showBefore ? getEffortMeta(bot.current.effort, getModelEfforts(bot.current)) : null;
+            const targetEff = getEffortMeta(target.effort, getModelEfforts(target));
             return `<div class="change">
               <b>${esc(bot.name)}</b>
-              ${local ? `<span title="${esc(formatConfigSummary(bot.current))}">${engineLogoHtml(bot.current.agent, 15)}${esc(compactModelLabel(bot.current))} · ${esc(getEffortMeta(bot.current.effort).label)}</span>` : ''}
+              ${local && bot.automationOverrides && bot.automationOverrides.count > 0 ? renderAutomationOverrideBadge(bot.automationOverrides) : ''}
+              ${showBefore ? `<span title="${esc(formatConfigSummary(bot.current))}">${engineLogoHtml(bot.current.agent, 15)}${esc(compactModelLabel(bot.current))} · ${esc(beforeEff.label)}</span>` : ''}
               ${svgIcon('arrowRight', 13)}
-              <strong>${engineLogoHtml(target.agent, 15)}${esc(compactModelLabel(target))} · ${esc(getEffortMeta(target.effort).label)}</strong>
+              <strong title="${esc(formatConfigSummary(target))}">${engineLogoHtml(target.agent, 15)}${esc(compactModelLabel(target))} · ${esc(targetEff.label)}</strong>
             </div>`;
           }).join('')}
         </div>
@@ -3260,12 +3537,13 @@ dialog::backdrop {
 
     if (action === 'reset-all') {
       const draft = getDraft();
-      if (isLocalHost()) {
-        for (const bot of appState.bots || []) {
+      const local = isLocalHost();
+      for (const bot of appState.bots || []) {
+        if (isBotConfigReadable(bot, local)) {
           draft[bot.name] = cloneCfg(bot.current);
+        } else {
+          delete draft[bot.name];
         }
-      } else {
-        for (const key of Object.keys(draft)) delete draft[key];
       }
       setSelected([]);
       setFilter('all');
@@ -3278,9 +3556,9 @@ dialog::backdrop {
     if (action === 'reset-row') {
       const botName = btn.getAttribute('data-bot');
       const draft = getDraft();
-      if (isLocalHost()) {
-        const bot = (appState.bots || []).find((b) => b.name === botName);
-        if (bot) draft[botName] = cloneCfg(bot.current);
+      const bot = (appState.bots || []).find((b) => b.name === botName);
+      if (bot && isBotConfigReadable(bot, isLocalHost())) {
+        draft[botName] = cloneCfg(bot.current);
       } else {
         delete draft[botName];
       }

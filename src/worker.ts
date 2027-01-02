@@ -571,14 +571,17 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     } else {
       const hostAppliedMap = remoteApplied[activeHost.id] ?? {}
       const rawRemote = hostsBundle.remoteBotsByHost[activeHost.id] ?? []
-      bots = rawRemote.map((bot) => ({
-        ...bot,
-        hostId: activeHost.id,
-        hostKind: 'remote',
-        configReadable: false,
-        current: { agent: '', model: '', effort: '' },
-        lastApplied: hostAppliedMap[bot.name] ? { ...hostAppliedMap[bot.name]! } : null
-      }))
+      bots = rawRemote.map((bot) => {
+        const readable = Boolean(bot.configReadable && bot.current && bot.current.agent)
+        return {
+          ...bot,
+          hostId: activeHost.id,
+          hostKind: 'remote',
+          configReadable: readable,
+          current: readable ? cloneBotConfig(bot.current) : { agent: '', model: '', effort: '' },
+          lastApplied: hostAppliedMap[bot.name] ? { ...hostAppliedMap[bot.name]! } : null
+        }
+      })
     }
 
     const hostPresets = filterPresetsForHost(allPresets, activeHost.id)
@@ -669,7 +672,10 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
         continue
       }
 
-      if (targetHost.kind === 'local' && sameBotConfig(existing.current, target)) {
+      if (
+        (targetHost.kind === 'local' || existing.configReadable) &&
+        sameBotConfig(existing.current, target)
+      ) {
         skipped += 1
         results.push({
           botName,
@@ -683,7 +689,12 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
 
       try {
         if (targetHost.kind === 'remote') {
-          await backend.setBotConfig(botName, target, undefined, targetHost.environmentSelector)
+          await backend.setBotConfig(
+            botName,
+            target,
+            existing.configReadable ? existing.current : undefined,
+            targetHost.environmentSelector
+          )
           if (!remoteApplied[targetHost.id]) remoteApplied[targetHost.id] = {}
           remoteApplied[targetHost.id]![botName] = {
             agent: target.agent,
