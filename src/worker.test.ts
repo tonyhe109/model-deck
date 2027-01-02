@@ -3491,12 +3491,12 @@ test('arbitrary bot names like __proto__ survive panel RPC serialization, worker
   }
   machine.applyIncomingState(protoState, false)
   machine.setExplicitEdit('__proto__', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
-  await machine.executeApplyChanges()
   await machine.saveCurrentPreset('Proto Safe', false)
+  await machine.executeApplyChanges()
 
   assert.equal(rpcCalls.length, 2)
-  const applyPayload = rpcCalls[0]!.payload as { changes: Record<string, BotConfig> }
-  const savePayload = rpcCalls[1]!.payload as { entries: Record<string, BotConfig> }
+  const savePayload = rpcCalls[0]!.payload as { entries: Record<string, BotConfig> }
+  const applyPayload = rpcCalls[1]!.payload as { changes: Record<string, BotConfig> }
   assert.equal(Object.getPrototypeOf(applyPayload.changes), Object.prototype)
   assert.equal(Object.getPrototypeOf(savePayload.entries), Object.prototype)
   assert.ok(Object.prototype.hasOwnProperty.call(applyPayload.changes, '__proto__'))
@@ -3538,4 +3538,140 @@ test('arbitrary bot names like __proto__ survive panel RPC serialization, worker
   assert.equal(({} as Record<string, unknown>).agent, undefined, 'Object.prototype must never be polluted')
 
   await worker.deactivate()
+})
+
+test('remote apply fallback to local preserves same-named local draft while clearing succeeded remote draft', async () => {
+  const localFallbackState = {
+    activeHostId: 'local',
+    activeHost: { id: 'local', kind: 'local', label: 'Local', writable: true, online: true },
+    bots: [
+      { id: 'l-shared', name: 'shared-bot', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const remoteState = {
+    activeHostId: 'remote-a',
+    activeHost: { id: 'remote-a', kind: 'remote', label: 'Remote A', writable: true, online: true },
+    bots: [
+      { id: 'r-shared', name: 'shared-bot', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, configReadable: true }
+    ],
+    presets: []
+  }
+
+  const rpcCalls: Array<{ method: string; payload: unknown }> = []
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request(method: string, payload?: unknown) {
+          rpcCalls.push({ method, payload })
+          // Remote apply succeeded on remote-a, but post-apply buildState fell back to local because remote-a disappeared
+          return Promise.resolve({
+            summary: {
+              total: 1,
+              succeeded: 1,
+              failed: 0,
+              skipped: 0,
+              hostId: 'remote-a',
+              results: [{ botName: 'shared-bot', ok: true }]
+            },
+            state: localFallbackState
+          })
+        }
+      }
+    }
+  })
+
+  // 1. Stage an explicit local draft on `shared-bot`
+  machine.applyIncomingState(localFallbackState, false)
+  machine.setExplicitEdit('shared-bot', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['shared-bot'])
+
+  // 2. Switch to remote-a, stage an explicit edit on same-named `shared-bot`, and apply
+  machine.applyIncomingState(remoteState, false)
+  machine.setExplicitEdit('shared-bot', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['shared-bot'])
+
+  await machine.executeApplyChanges()
+  assert.equal(rpcCalls.length, 1)
+
+  // 3. After post-apply fallback to local, local's explicit draft MUST remain untouched and remote-a's succeeded draft MUST be cleared
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['shared-bot'])
+  assert.deepEqual(machine.getEffectiveTarget(localFallbackState.bots[0]!), {
+    agent: 'codex',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent'
+  })
+  assert.equal(machine.hostHasPendingChanges('local'), true)
+  assert.equal(machine.hostHasPendingChanges('remote-a'), false)
+
+  // Switching back to remote-a confirms remote-a's succeeded draft was cleared
+  machine.applyIncomingState(remoteState, false)
+  assert.equal(machine.getModifiedBots().length, 0)
+})
+
+test('remote host offline transition preserves uncommitted explicit drafts, blocks submission while offline, and reconciles on recovery', async () => {
+  const rpcCalls: Array<{ method: string; payload: unknown }> = []
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request(method: string, payload?: unknown) {
+          rpcCalls.push({ method, payload })
+          return Promise.resolve({ summary: { total: 0, succeeded: 0, failed: 0, skipped: 0, results: [] }, state: null })
+        }
+      }
+    }
+  })
+
+  const onlineInitial = {
+    activeHostId: 'env:remote-b',
+    activeHost: { id: 'env:remote-b', kind: 'remote', label: 'Remote B', writable: true, online: true },
+    bots: [
+      { id: 'b1', name: 'bot-keep', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, configReadable: true },
+      { id: 'b2', name: 'bot-converged', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, configReadable: true },
+      { id: 'b3', name: 'bot-removed', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const offlineSnapshot = {
+    activeHostId: 'env:remote-b',
+    activeHost: { id: 'env:remote-b', kind: 'remote', label: 'Remote B', writable: true, online: false },
+    bots: [],
+    presets: []
+  }
+  const onlineRecovered = {
+    activeHostId: 'env:remote-b',
+    activeHost: { id: 'env:remote-b', kind: 'remote', label: 'Remote B', writable: true, online: true },
+    bots: [
+      // Still differs from staged draft -> MUST be preserved
+      { id: 'b1', name: 'bot-keep', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, configReadable: true },
+      // Converged on server to match staged draft -> MUST be pruned on recovery
+      { id: 'b2', name: 'bot-converged', current: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' }, configReadable: true }
+      // `bot-removed` genuinely no longer exists -> MUST be pruned on recovery
+    ],
+    presets: []
+  }
+
+  // 1. Stage explicit drafts while online
+  machine.applyIncomingState(onlineInitial, false)
+  machine.setExplicitEdit('bot-keep', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+  machine.setExplicitEdit('bot-converged', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  machine.setExplicitEdit('bot-removed', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' })
+  assert.equal(machine.getModifiedBots().length, 3)
+
+  // 2. Host goes temporarily offline (online: false, bots: []): drafts stay preserved, submission blocked
+  machine.applyIncomingState(offlineSnapshot, false)
+  assert.equal(machine.getModifiedBots().length, 0)
+  assert.equal(machine.hostHasPendingChanges('env:remote-b'), true)
+  await machine.executeApplyChanges()
+  assert.equal(rpcCalls.length, 0)
+
+  // 3. Host returns online: preserved draft for bot-keep survives, converged & removed bots reconcile cleanly
+  machine.applyIncomingState(onlineRecovered, false)
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['bot-keep'])
+  assert.deepEqual(machine.getEffectiveTarget(onlineRecovered.bots[0]!), {
+    agent: 'codex',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent'
+  })
+  assert.equal(machine.hostHasPendingChanges('env:remote-b'), true)
 })

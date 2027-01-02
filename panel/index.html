@@ -1988,8 +1988,28 @@ dialog::backdrop {
   function syncDraftWithIncomingState(nextState, resetDraft = false) {
     const hid = nextState.activeHostId || LOCAL_HOST_ID;
     const prevExplicit = explicitDraftByHost[hid] || Object.create(null);
-    const nextExplicit = Object.create(null);
     const isLocal = !nextState.activeHost || nextState.activeHost.kind === 'local';
+    const isOfflineRemote = !isLocal && Boolean(nextState.activeHost && nextState.activeHost.online === false);
+
+    // When a remote host goes temporarily offline (bots: []), keep uncommitted explicit edits
+    // until it returns online; Apply/Switch stays blocked via !canWrite while offline.
+    if (!resetDraft && isOfflineRemote) {
+      const preserved = Object.create(null);
+      let preservedCount = 0;
+      for (const name of Object.keys(prevExplicit)) {
+        const staged = prevExplicit[name];
+        if (staged && staged.agent) {
+          preserved[name] = cloneCfg(staged);
+          preservedCount += 1;
+        }
+      }
+      explicitDraftByHost[hid] = preserved;
+      pendingCountByHost[hid] = preservedCount;
+      selectedByHost[hid] = [];
+      return;
+    }
+
+    const nextExplicit = Object.create(null);
     let pendingCount = 0;
 
     if (!resetDraft) {
@@ -2019,6 +2039,10 @@ dialog::backdrop {
   function getModifiedBots() {
     const explicit = getExplicitDraft();
     const local = isLocalHost();
+    if (!local && appState.activeHost && appState.activeHost.online === false) {
+      pendingCountByHost[hostId()] = Object.keys(explicit).filter((k) => explicit[k] && explicit[k].agent).length;
+      return [];
+    }
     const modified = (appState.bots || []).filter((bot) => {
       const d = explicit[bot.name];
       if (!d || !d.agent) return false;
@@ -2029,7 +2053,12 @@ dialog::backdrop {
   }
 
   function hostHasPendingChanges(hid) {
-    if (hid === hostId()) return getModifiedBots().length > 0;
+    if (hid === hostId()) {
+      if (!isLocalHost() && appState.activeHost && appState.activeHost.online === false) {
+        return (pendingCountByHost[hid] || 0) > 0;
+      }
+      return getModifiedBots().length > 0;
+    }
     return (pendingCountByHost[hid] || 0) > 0;
   }
 
@@ -2243,16 +2272,22 @@ dialog::backdrop {
 
   async function executeApplyChanges() {
     if (applying) return;
+    const currentActiveHost = appState.activeHost;
+    if (!isLocalHost() && (!currentActiveHost || !currentActiveHost.writable || !currentActiveHost.online)) {
+      return;
+    }
+    const requestedHostId = hostId();
+    const requestedHostLabel = (currentActiveHost && currentActiveHost.label) || requestedHostId;
     const modified = getModifiedBots();
     if (!modified.length) return;
-    const explicit = getExplicitDraft();
+    const explicit = getExplicitDraft(requestedHostId);
     const changes = {};
     for (const bot of modified) {
       setOwnProp(changes, bot.name, cloneCfg(explicit[bot.name]));
     }
     const matchedPreset = findMatchingPreset(getEffectiveTargetMap());
     const payload = {
-      hostId: hostId(),
+      hostId: requestedHostId,
       changes,
       locale: getPanelLocaleTag()
     };
@@ -2265,19 +2300,32 @@ dialog::backdrop {
     try {
       const res = await requestWorker('switcher.applyChanges', payload);
       activeModal = null;
-      if (res && res.state) {
-        workerOrcaUiLanguage = res.state.orcaUiLanguage || workerOrcaUiLanguage;
-        // Clear explicit edits for succeeded or skipped bots while preserving any failed bot for retry
-        if (res.summary && Array.isArray(res.summary.results)) {
-          const targetHid = res.state.activeHostId || payload.hostId || hostId();
-          const curExplicit = getExplicitDraft(targetHid);
+      const appliedHostId =
+        res && res.summary && typeof res.summary.hostId === 'string' && res.summary.hostId.trim()
+          ? res.summary.hostId.trim()
+          : requestedHostId;
+
+      // Only clear succeeded/skipped drafts on the actual applied host; never wipe another host on fallback
+      if (appliedHostId === requestedHostId) {
+        if (res && res.summary && Array.isArray(res.summary.results)) {
+          const curExplicit = getExplicitDraft(appliedHostId);
           for (const item of res.summary.results) {
             if (item.ok || item.skipped) delete curExplicit[item.botName];
           }
-          syncDraftWithIncomingState(res.state, false);
-        } else {
-          syncDraftWithIncomingState(res.state, true);
+          pendingCountByHost[appliedHostId] = Object.keys(curExplicit).length;
+        } else if (res && res.state && (res.state.activeHostId || LOCAL_HOST_ID) === requestedHostId) {
+          explicitDraftByHost[appliedHostId] = Object.create(null);
+          pendingCountByHost[appliedHostId] = 0;
         }
+      }
+
+      if (res && res.state) {
+        workerOrcaUiLanguage = res.state.orcaUiLanguage || workerOrcaUiLanguage;
+        const returnedHostId = res.state.activeHostId || LOCAL_HOST_ID;
+        const shouldResetReturned =
+          returnedHostId === requestedHostId &&
+          !(res.summary && Array.isArray(res.summary.results));
+        syncDraftWithIncomingState(res.state, shouldResetReturned);
         appState = res.state;
       }
       setSelected([]);
@@ -2288,11 +2336,11 @@ dialog::backdrop {
           loadError = t(`部分切换失败：成功 ${sum.succeeded}，失败 ${sum.failed}${errs ? '（' + errs + '）' : ''}`, `Partial failure: ${sum.succeeded} succeeded, ${sum.failed} failed${errs ? ' (' + errs + ')' : ''}`);
         } else {
           showToast(
-            isLocalHost()
+            appliedHostId === LOCAL_HOST_ID
               ? (matchedPreset
                 ? t(`已切换为「${matchedPreset.name}」（${sum.succeeded} 个 Bot）`, `Switched to "${matchedPreset.name}" (${sum.succeeded})`)
                 : t(`已更新 ${sum.succeeded} 个 Bot 配置`, `Updated ${sum.succeeded} ${sum.succeeded === 1 ? 'bot' : 'bots'}`))
-              : t(`已向 ${appState.activeHost.label} 发送 ${sum.succeeded} 项配置`, `Sent ${sum.succeeded} updates to ${appState.activeHost.label}`)
+              : t(`已向 ${requestedHostLabel} 发送 ${sum.succeeded} 项配置`, `Sent ${sum.succeeded} updates to ${requestedHostLabel}`)
           );
         }
       }
