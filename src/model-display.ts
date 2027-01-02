@@ -83,44 +83,61 @@ export function getEffortMeta(
       : fullLabel
 
   if (activeEfforts.length > 0 && idx >= 0) {
-    let hasXhigh = false
-    let maxCanonicalRank = 0
-    for (const entry of activeEfforts) {
-      const c = CANONICAL_EFFORTS[entry.lower]
-      if (c) {
-        if (c.rank === 4) hasXhigh = true
-        if (c.rank > maxCanonicalRank) maxCanonicalRank = c.rank
-      }
-    }
-
-    const isClassicFourTier =
-      activeEfforts.length <= 4 && !hasXhigh && maxCanonicalRank <= 5
-
-    if (isClassicFourTier) {
-      const level = canonical
-        ? canonical.rank === 5
-          ? 4
-          : canonical.rank
-        : Math.min(4, Math.max(1, idx + 1))
-      return { level, totalDots: 4, label, fullLabel }
-    }
-
-    if (activeEfforts.length > 7) {
-      const level = Math.min(7, Math.max(1, Math.round(((idx + 1) / activeEfforts.length) * 7)))
+    const count = activeEfforts.length
+    if (count > 7) {
+      const level = Math.min(7, Math.max(1, Math.round(((idx + 1) / count) * 7)))
       return { level, totalDots: 7, label, fullLabel }
     }
 
-    const totalDots = Math.min(7, Math.max(4, activeEfforts.length, maxCanonicalRank))
-    if (canonical) {
+    let hasXhigh = false
+    let hasCustom = false
+    let maxCanonicalRank = 0
+    let maxCanonicalIdx = -1
+    let prevCanonicalRank = 0
+    let canonicalStrictlyIncreasing = true
+
+    for (let i = 0; i < count; i += 1) {
+      const c = CANONICAL_EFFORTS[activeEfforts[i]!.lower]
+      if (c) {
+        if (c.rank === 4) hasXhigh = true
+        if (c.rank > maxCanonicalRank) {
+          maxCanonicalRank = c.rank
+          maxCanonicalIdx = i
+        }
+        if (c.rank <= prevCanonicalRank) canonicalStrictlyIncreasing = false
+        prevCanonicalRank = c.rank
+      } else {
+        hasCustom = true
+      }
+    }
+
+    // Pure canonical effort lists preserve classic 4-tier compression and exact semantic ranks.
+    if (!hasCustom && canonicalStrictlyIncreasing && canonical) {
+      const isClassicFourTier = count <= 4 && !hasXhigh && maxCanonicalRank <= 5
+      if (isClassicFourTier) {
+        const level = canonical.rank === 5 ? 4 : canonical.rank
+        return { level, totalDots: 4, label, fullLabel }
+      }
+      const totalDots = Math.min(7, Math.max(4, count, maxCanonicalRank))
       const level = Math.min(totalDots, Math.max(1, canonical.rank))
       return { level, totalDots, label, fullLabel }
     }
 
-    const level =
-      totalDots === activeEfforts.length
-        ? idx + 1
-        : Math.min(totalDots, Math.max(1, Math.round(((idx + 1) / activeEfforts.length) * totalDots)))
-    return { level, totalDots, label, fullLabel }
+    // Mixed canonical + custom (or non-canonical-ordered) lists: strictly monotonic, zero collisions.
+    const trailingAfterMax = maxCanonicalIdx >= 0 ? count - 1 - maxCanonicalIdx : 0
+    const minDotsForHighCanonical =
+      maxCanonicalRank >= 6 ? maxCanonicalRank + trailingAfterMax : 0
+    const totalDots = Math.min(7, Math.max(4, count, minDotsForHighCanonical))
+
+    const levels: number[] = new Array(count)
+    for (let i = 0; i < count; i += 1) {
+      const c = CANONICAL_EFFORTS[activeEfforts[i]!.lower]
+      const minVal = i === 0 ? 1 : levels[i - 1]! + 1
+      const maxVal = totalDots - (count - 1 - i)
+      const desired = c ? c.rank : minVal
+      levels[i] = Math.min(maxVal, Math.max(minVal, desired))
+    }
+    return { level: levels[idx]!, totalDots, label, fullLabel }
   }
 
   if (canonical) {

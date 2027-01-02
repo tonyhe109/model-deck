@@ -602,11 +602,7 @@ function parseAutomationsPayload(payload: string): Map<string, ProfileBotAutomat
       const id = cleanStr(item.id) || undefined
       const name = sanitizeAutomationName(item.name ?? item.title, id || 'Automation')
       const agentId = cleanStr(item.agentId)
-      const launchSetup = isRecord(item.launchSetup)
-        ? item.launchSetup
-        : isRecord(item.launch)
-          ? item.launch
-          : null
+      const launchSetup = isRecord(item.launchSetup) ? item.launchSetup : null
       const launchOpts = launchSetup && isRecord(launchSetup.options) ? launchSetup.options : null
       const model = launchSetup ? cleanStr(launchSetup.model) : ''
       const effort = launchOpts ? cleanStr(launchOpts.effort) : ''

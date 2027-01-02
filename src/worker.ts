@@ -59,6 +59,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function setOwnProp<T>(obj: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  })
+}
+
+function getOwnProp<T>(obj: Record<string, T> | null | undefined, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object') return undefined
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined
+}
+
 function normalizeRemoteAppliedStore(raw: unknown): RemoteAppliedStore {
   const store: RemoteAppliedStore = {}
   if (!isRecord(raw)) return store
@@ -76,10 +90,10 @@ function normalizeRemoteAppliedStore(raw: unknown): RemoteAppliedStore {
         typeof entry.appliedAt === 'number' && Number.isFinite(entry.appliedAt)
           ? entry.appliedAt
           : Date.now()
-      normalizedBots[botName] = { agent, model, effort, appliedAt }
+      setOwnProp(normalizedBots, botName, { agent, model, effort, appliedAt })
     }
     if (Object.keys(normalizedBots).length > 0) {
-      store[cleanHostId] = normalizedBots
+      setOwnProp(store, cleanHostId, normalizedBots)
     }
   }
   return store
@@ -104,23 +118,31 @@ function createFallbackLocalHost(botCount: number): HostSummary {
  * value returned from `orca.panels.handle` or sent via `orca.panels.post` passes
  * Orca's strict JSON runtime validation.
  */
-export function toStrictJson<T>(value: T): T {
+export function toStrictJson<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return value
   }
   if (typeof value === 'number') {
     return (Number.isFinite(value) ? value : null) as unknown as T
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => (item === undefined ? null : toStrictJson(item))) as unknown as T
-  }
   if (typeof value === 'object' && value !== null) {
-    const out: Record<string, unknown> = {}
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (val === undefined) continue
-      out[key] = toStrictJson(val)
+    if (seen.has(value)) {
+      throw new Error('Circular reference in RPC payload')
     }
-    return out as T
+    seen.add(value)
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => (item === undefined ? null : toStrictJson(item, seen))) as unknown as T
+      }
+      const out: Record<string, unknown> = {}
+      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        if (val === undefined) continue
+        setOwnProp(out, key, toStrictJson(val, seen))
+      }
+      return out as T
+    } finally {
+      seen.delete(value)
+    }
   }
   return null as unknown as T
 }
@@ -569,17 +591,18 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     if (isLocal) {
       bots = hostsBundle.localBots
     } else {
-      const hostAppliedMap = remoteApplied[activeHost.id] ?? {}
+      const hostAppliedMap = getOwnProp(remoteApplied, activeHost.id) ?? {}
       const rawRemote = hostsBundle.remoteBotsByHost[activeHost.id] ?? []
       bots = rawRemote.map((bot) => {
         const readable = Boolean(bot.configReadable && bot.current && bot.current.agent)
+        const applied = getOwnProp(hostAppliedMap, bot.name)
         return {
           ...bot,
           hostId: activeHost.id,
           hostKind: 'remote',
           configReadable: readable,
           current: readable ? cloneBotConfig(bot.current) : { agent: '', model: '', effort: '' },
-          lastApplied: hostAppliedMap[bot.name] ? { ...hostAppliedMap[bot.name]! } : null
+          lastApplied: applied ? { ...applied } : null
         }
       })
     }
@@ -695,13 +718,17 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
             existing.configReadable ? existing.current : undefined,
             targetHost.environmentSelector
           )
-          if (!remoteApplied[targetHost.id]) remoteApplied[targetHost.id] = {}
-          remoteApplied[targetHost.id]![botName] = {
+          let hostMap = getOwnProp(remoteApplied, targetHost.id)
+          if (!hostMap) {
+            hostMap = {}
+            setOwnProp(remoteApplied, targetHost.id, hostMap)
+          }
+          setOwnProp(hostMap, botName, {
             agent: target.agent,
             model: target.model,
             effort: target.effort,
             appliedAt: Date.now()
-          }
+          })
           remoteAppliedDirty = true
         } else {
           await backend.setBotConfig(botName, target, existing.current)
@@ -778,13 +805,13 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     const changes: Record<string, BotConfig> = {}
     const skippedNewBots: string[] = []
     for (const bot of bots) {
-      const target = preset.entries[bot.name]
+      const target = getOwnProp(preset.entries, bot.name)
       if (!target) {
         skippedNewBots.push(bot.name)
         continue
       }
       if (!sameBotConfig(bot.current, target)) {
-        changes[bot.name] = cloneBotConfig(target)
+        setOwnProp(changes, bot.name, cloneBotConfig(target))
       }
     }
 
@@ -876,7 +903,7 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
     const entries: Record<string, BotConfig> = {}
     for (const [botName, cfg] of Object.entries(input.entries || {})) {
       if (!cfg?.agent) continue
-      entries[botName] = cloneBotConfig(cfg)
+      setOwnProp(entries, botName, cloneBotConfig(cfg))
     }
     if (Object.keys(entries).length === 0) {
       throw makeCodedError('invalid_params', s.errPresetEmptyEntries)

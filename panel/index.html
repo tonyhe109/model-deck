@@ -335,7 +335,7 @@ main {
 
 header, .brand, .tools, .compactNav, .toolbar, .filters, .batch, .who, .tokens,
 .now, .config, .quotas, .quotaTitle, .leftover, .time, .avatar, .effort,
-.remote, .remote b, .find, .actions, .pickhead, .profile, .saved, .change, .effortTitle {
+.remote, .remote b, .find, .actions, .pickhead, .profile, .saved, .effortTitle {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1117,7 +1117,7 @@ dialog::backdrop {
 .modalWarn svg { margin-top: 2px; }
 .actions { justify-content: flex-end; margin-top: 18px; gap: 10px; }
 .actions button:not(.primary) { padding: 0 12px; }
-.saved, .change {
+.saved {
   border-bottom: 1px solid var(--line);
   padding: 8px 0;
   font-size: 12.5px;
@@ -1125,9 +1125,61 @@ dialog::backdrop {
 }
 .savedList { max-height: 170px; overflow: auto; margin-top: 6px; }
 .review { max-height: 50vh; overflow: auto; }
-.change b { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.change > span { color: var(--muted); display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.change > strong { color: var(--green); text-align: right; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.change {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  border-bottom: 1px solid var(--line);
+  padding: 9px 0;
+  font-size: 12.5px;
+}
+.changeHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.changeHead b {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.changeFlow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  min-width: 0;
+}
+.changeFrom {
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.changeFrom > span,
+.changeTo > span {
+  overflow-wrap: anywhere;
+}
+.changeArrow {
+  color: var(--accent-arrow);
+  flex-shrink: 0;
+}
+.changeTo {
+  color: var(--green);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
 
 /* Toast */
 .toast {
@@ -1567,33 +1619,58 @@ dialog::backdrop {
       : (fullLabel.length > 9 ? fullLabel.slice(0, 8) + '…' : fullLabel);
 
     if (activeEfforts.length > 0 && idx >= 0) {
-      let hasXhigh = false;
-      let maxCanonicalRank = 0;
-      for (const entry of activeEfforts) {
-        const c = CANONICAL_EFFORTS[entry.lower];
-        if (c) {
-          if (c.rank === 4) hasXhigh = true;
-          if (c.rank > maxCanonicalRank) maxCanonicalRank = c.rank;
-        }
-      }
-      const isClassicFourTier = activeEfforts.length <= 4 && !hasXhigh && maxCanonicalRank <= 5;
-      if (isClassicFourTier) {
-        const level = canonical ? (canonical.rank === 5 ? 4 : canonical.rank) : Math.min(4, Math.max(1, idx + 1));
-        return { level, totalDots: 4, label, fullLabel };
-      }
-      if (activeEfforts.length > 7) {
-        const level = Math.min(7, Math.max(1, Math.round(((idx + 1) / activeEfforts.length) * 7)));
+      const count = activeEfforts.length;
+      if (count > 7) {
+        const level = Math.min(7, Math.max(1, Math.round(((idx + 1) / count) * 7)));
         return { level, totalDots: 7, label, fullLabel };
       }
-      const totalDots = Math.min(7, Math.max(4, activeEfforts.length, maxCanonicalRank));
-      if (canonical) {
+
+      let hasXhigh = false;
+      let hasCustom = false;
+      let maxCanonicalRank = 0;
+      let maxCanonicalIdx = -1;
+      let prevCanonicalRank = 0;
+      let canonicalStrictlyIncreasing = true;
+
+      for (let i = 0; i < count; i += 1) {
+        const c = CANONICAL_EFFORTS[activeEfforts[i].lower];
+        if (c) {
+          if (c.rank === 4) hasXhigh = true;
+          if (c.rank > maxCanonicalRank) {
+            maxCanonicalRank = c.rank;
+            maxCanonicalIdx = i;
+          }
+          if (c.rank <= prevCanonicalRank) canonicalStrictlyIncreasing = false;
+          prevCanonicalRank = c.rank;
+        } else {
+          hasCustom = true;
+        }
+      }
+
+      if (!hasCustom && canonicalStrictlyIncreasing && canonical) {
+        const isClassicFourTier = count <= 4 && !hasXhigh && maxCanonicalRank <= 5;
+        if (isClassicFourTier) {
+          const level = canonical.rank === 5 ? 4 : canonical.rank;
+          return { level, totalDots: 4, label, fullLabel };
+        }
+        const totalDots = Math.min(7, Math.max(4, count, maxCanonicalRank));
         const level = Math.min(totalDots, Math.max(1, canonical.rank));
         return { level, totalDots, label, fullLabel };
       }
-      const level = totalDots === activeEfforts.length
-        ? idx + 1
-        : Math.min(totalDots, Math.max(1, Math.round(((idx + 1) / activeEfforts.length) * totalDots)));
-      return { level, totalDots, label, fullLabel };
+
+      const trailingAfterMax = maxCanonicalIdx >= 0 ? count - 1 - maxCanonicalIdx : 0;
+      const minDotsForHighCanonical = maxCanonicalRank >= 6 ? maxCanonicalRank + trailingAfterMax : 0;
+      const totalDots = Math.min(7, Math.max(4, count, minDotsForHighCanonical));
+
+      const levels = new Array(count);
+      for (let i = 0; i < count; i += 1) {
+        const c = CANONICAL_EFFORTS[activeEfforts[i].lower];
+        const minVal = i === 0 ? 1 : levels[i - 1] + 1;
+        const maxVal = totalDots - (count - 1 - i);
+        const desired = c ? c.rank : minVal;
+        levels[i] = Math.min(maxVal, Math.max(minVal, desired));
+      }
+      return { level: levels[idx], totalDots, label, fullLabel };
     }
 
     if (canonical) {
@@ -1654,29 +1731,46 @@ dialog::backdrop {
     return `<span class="autoOverrideBadge" title="${esc(formatAutomationOverridesTitle(ov))}">${svgIcon('clock', 10)}<em>${ov.count}</em><span class="autoOverrideText">${esc(t('定时覆盖', 'auto'))}</span></span>`;
   }
 
-  function toStrictJson(value) {
+  function setOwnProp(obj, key, value) {
+    Object.defineProperty(obj, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+  }
+
+  function getOwnProp(obj, key) {
+    if (!obj || typeof obj !== 'object') return undefined;
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  }
+
+  function toStrictJson(value, seen = new WeakSet()) {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') {
       return value;
     }
     if (typeof value === 'number') {
       return Number.isFinite(value) ? value : null;
     }
-    if (Array.isArray(value)) {
-      return value.map((item) => (item === undefined ? null : toStrictJson(item)));
-    }
     if (typeof value === 'object' && value !== null) {
-      const out = {};
-      for (const key of Object.keys(value)) {
-        const val = value[key];
-        if (val === undefined) continue;
-        Object.defineProperty(out, key, {
-          value: toStrictJson(val),
-          enumerable: true,
-          writable: true,
-          configurable: true
-        });
+      if (seen.has(value)) {
+        throw new Error('Circular reference in RPC payload');
       }
-      return out;
+      seen.add(value);
+      try {
+        if (Array.isArray(value)) {
+          return value.map((item) => (item === undefined ? null : toStrictJson(item, seen)));
+        }
+        const out = {};
+        for (const key of Object.keys(value)) {
+          const val = value[key];
+          if (val === undefined) continue;
+          setOwnProp(out, key, toStrictJson(val, seen));
+        }
+        return out;
+      } finally {
+        seen.delete(value);
+      }
     }
     return null;
   }
@@ -1791,7 +1885,8 @@ dialog::backdrop {
   let updatingPlugin = false;
   let updateActionFeedback = null; // { status, message }
 
-  const draftByHost = Object.create(null);
+  // Explicit user-edited drafts per host, strictly separated from read-only live baselines
+  const explicitDraftByHost = Object.create(null);
   const pendingCountByHost = Object.create(null);
   const selectedByHost = Object.create(null);
   const filterByHost = Object.create(null);
@@ -1821,9 +1916,38 @@ dialog::backdrop {
   function hasReadableRemoteBots(bots = appState.bots) {
     return !isLocalHost() && (bots || []).some((b) => Boolean(b.configReadable && b.current && b.current.agent));
   }
-  function getDraft(hid = hostId()) {
-    if (!draftByHost[hid]) draftByHost[hid] = Object.create(null);
-    return draftByHost[hid];
+  function getExplicitDraft(hid = hostId()) {
+    if (!explicitDraftByHost[hid]) explicitDraftByHost[hid] = Object.create(null);
+    return explicitDraftByHost[hid];
+  }
+  function setExplicitEdit(botName, cfg, hid = hostId()) {
+    const explicit = getExplicitDraft(hid);
+    const bot = hid === hostId() ? (appState.bots || []).find((b) => b.name === botName) : null;
+    if (!cfg || !cfg.agent) {
+      delete explicit[botName];
+    } else if (bot && isBotConfigReadable(bot) && sameBotConfig(bot.current, cfg)) {
+      delete explicit[botName];
+    } else {
+      explicit[botName] = cloneCfg(cfg);
+    }
+    if (hid === hostId()) {
+      pendingCountByHost[hid] = getModifiedBots().length;
+    }
+  }
+  function getEffectiveTarget(bot, hid = hostId(), local = isLocalHost()) {
+    if (!bot) return null;
+    const explicit = getExplicitDraft(hid)[bot.name];
+    if (explicit && explicit.agent) return explicit;
+    if (isBotConfigReadable(bot, local)) return bot.current;
+    return null;
+  }
+  function getEffectiveTargetMap(hid = hostId(), bots = appState.bots || [], local = isLocalHost()) {
+    const out = Object.create(null);
+    for (const bot of bots) {
+      const cfg = getEffectiveTarget(bot, hid, local);
+      if (cfg && cfg.agent) out[bot.name] = cfg;
+    }
+    return out;
   }
   function getSelected(hid = hostId()) {
     if (!selectedByHost[hid]) selectedByHost[hid] = [];
@@ -1863,28 +1987,28 @@ dialog::backdrop {
 
   function syncDraftWithIncomingState(nextState, resetDraft = false) {
     const hid = nextState.activeHostId || LOCAL_HOST_ID;
-    const prevDraft = draftByHost[hid] || Object.create(null);
-    const prevBotsByName = new Map((appState.activeHostId === hid ? appState.bots : []).map((b) => [b.name, b]));
-    const nextDraft = Object.create(null);
+    const prevExplicit = explicitDraftByHost[hid] || Object.create(null);
+    const nextExplicit = Object.create(null);
     const isLocal = !nextState.activeHost || nextState.activeHost.kind === 'local';
     let pendingCount = 0;
 
-    for (const bot of nextState.bots || []) {
-      const oldBot = prevBotsByName.get(bot.name);
-      const prevStaged = prevDraft[bot.name];
-      const readable = isLocal || Boolean(bot.configReadable && bot.current && bot.current.agent);
-      if (readable) {
-        const hadPendingChange = !resetDraft && oldBot && prevStaged && prevStaged.agent && !sameBotConfig(oldBot.current, prevStaged);
-        nextDraft[bot.name] = hadPendingChange ? cloneCfg(prevStaged) : cloneCfg(bot.current);
-        if (!sameBotConfig(bot.current, nextDraft[bot.name])) pendingCount += 1;
-      } else {
-        if (!resetDraft && prevStaged && prevStaged.agent) {
-          nextDraft[bot.name] = cloneCfg(prevStaged);
+    if (!resetDraft) {
+      for (const bot of nextState.bots || []) {
+        const staged = prevExplicit[bot.name];
+        if (!staged || !staged.agent) continue;
+        const readable = isLocal || Boolean(bot.configReadable && bot.current && bot.current.agent);
+        if (readable) {
+          if (!sameBotConfig(bot.current, staged)) {
+            nextExplicit[bot.name] = cloneCfg(staged);
+            pendingCount += 1;
+          }
+        } else {
+          nextExplicit[bot.name] = cloneCfg(staged);
           pendingCount += 1;
         }
       }
     }
-    draftByHost[hid] = nextDraft;
+    explicitDraftByHost[hid] = nextExplicit;
     pendingCountByHost[hid] = pendingCount;
 
     // Clean selected IDs that no longer exist
@@ -1893,10 +2017,10 @@ dialog::backdrop {
   }
 
   function getModifiedBots() {
-    const draft = getDraft();
+    const explicit = getExplicitDraft();
     const local = isLocalHost();
     const modified = (appState.bots || []).filter((bot) => {
-      const d = draft[bot.name];
+      const d = explicit[bot.name];
       if (!d || !d.agent) return false;
       return isBotConfigReadable(bot, local) ? !sameBotConfig(bot.current, d) : true;
     });
@@ -1914,8 +2038,8 @@ dialog::backdrop {
     if (!bots.length) return null;
     return (appState.presets || []).find((preset) =>
       bots.every((bot) => {
-        const pCfg = preset.entries && preset.entries[bot.name];
-        const mCfg = mapByName[bot.name];
+        const pCfg = getOwnProp(preset.entries, bot.name);
+        const mCfg = getOwnProp(mapByName, bot.name);
         return pCfg && mCfg && sameBotConfig(pCfg, mCfg);
       })
     ) || null;
@@ -1968,7 +2092,6 @@ dialog::backdrop {
 
   function getVisibleBots() {
     const bots = appState.bots || [];
-    const draft = getDraft();
     const filter = getFilter();
     const query = getQuery().trim().toLowerCase();
     const sort = getSort();
@@ -1983,13 +2106,14 @@ dialog::backdrop {
       }
       if (query) {
         const readable = isBotConfigReadable(bot, local);
+        const target = getEffectiveTarget(bot, hostId(), local);
         const hay = [
           bot.name,
           bot.tag,
           bot.specialty,
           bot.soulSummary,
           readable && bot.current ? `${shortEngineName(bot.current.agent)} ${fullEngineName(bot.current.agent)} ${fullModelLabel(bot.current)} ${bot.current.model} ${bot.current.effort}` : '',
-          draft[bot.name] ? `${shortEngineName(draft[bot.name].agent)} ${fullEngineName(draft[bot.name].agent)} ${fullModelLabel(draft[bot.name])} ${draft[bot.name].model} ${draft[bot.name].effort}` : ''
+          target ? `${shortEngineName(target.agent)} ${fullEngineName(target.agent)} ${fullModelLabel(target)} ${target.model} ${target.effort}` : ''
         ].join(' ').toLowerCase();
         if (!hay.includes(query)) return false;
       }
@@ -2121,12 +2245,12 @@ dialog::backdrop {
     if (applying) return;
     const modified = getModifiedBots();
     if (!modified.length) return;
-    const draft = getDraft();
+    const explicit = getExplicitDraft();
     const changes = {};
     for (const bot of modified) {
-      changes[bot.name] = cloneCfg(draft[bot.name]);
+      setOwnProp(changes, bot.name, cloneCfg(explicit[bot.name]));
     }
-    const matchedPreset = findMatchingPreset(draft);
+    const matchedPreset = findMatchingPreset(getEffectiveTargetMap());
     const payload = {
       hostId: hostId(),
       changes,
@@ -2143,14 +2267,17 @@ dialog::backdrop {
       activeModal = null;
       if (res && res.state) {
         workerOrcaUiLanguage = res.state.orcaUiLanguage || workerOrcaUiLanguage;
-        // On remote host, clear staged drafts for succeeded bots so readable bots re-sync and write-only bots clear
-        if (!isLocalHost() && res.summary && Array.isArray(res.summary.results)) {
-          const curDraft = getDraft();
+        // Clear explicit edits for succeeded or skipped bots while preserving any failed bot for retry
+        if (res.summary && Array.isArray(res.summary.results)) {
+          const targetHid = res.state.activeHostId || payload.hostId || hostId();
+          const curExplicit = getExplicitDraft(targetHid);
           for (const item of res.summary.results) {
-            if (item.ok) delete curDraft[item.botName];
+            if (item.ok || item.skipped) delete curExplicit[item.botName];
           }
+          syncDraftWithIncomingState(res.state, false);
+        } else {
+          syncDraftWithIncomingState(res.state, true);
         }
-        syncDraftWithIncomingState(res.state, isLocalHost());
         appState = res.state;
       }
       setSelected([]);
@@ -2179,11 +2306,10 @@ dialog::backdrop {
   }
 
   async function saveCurrentPreset(name, overwrite) {
-    const draft = getDraft();
     const entries = {};
     for (const bot of appState.bots || []) {
-      const cfg = draft[bot.name];
-      if (cfg && cfg.agent) entries[bot.name] = cloneCfg(cfg);
+      const cfg = getEffectiveTarget(bot);
+      if (cfg && cfg.agent) setOwnProp(entries, bot.name, cloneCfg(cfg));
     }
     if (!Object.keys(entries).length) return;
     try {
@@ -2568,7 +2694,7 @@ dialog::backdrop {
     const bots = appState.bots || [];
     const remoteReadable = hasReadableRemoteBots(bots);
     const showCurrentColumn = local || remoteReadable;
-    const draft = getDraft();
+    const effectiveTargets = getEffectiveTargetMap(hostId(), bots, local);
     const selected = getSelected();
     const filter = getFilter();
     const query = getQuery();
@@ -2586,7 +2712,7 @@ dialog::backdrop {
 
     const currentMap = Object.create(null);
     for (const b of bots) currentMap[b.name] = b.current;
-    const matchedDraftPreset = findMatchingPreset(draft);
+    const matchedDraftPreset = findMatchingPreset(effectiveTargets);
     const matchedCurrentPreset = showCurrentColumn ? findMatchingPreset(currentMap) : null;
     const presetLabel = (modifiedCount > 0 ? matchedDraftPreset : matchedCurrentPreset)?.name
       || (showCurrentColumn || modifiedCount > 0 ? t('自定义', 'Custom') : t('选择方案', 'Presets'));
@@ -2609,7 +2735,7 @@ dialog::backdrop {
     const warnKey = loadError ? `err:${loadError}` : warnings.join('|');
     const showWarnBanner = Boolean(warnKey && warnKey !== dismissedWarningKey);
 
-    const hasSaveableTargets = Object.values(draft).some((cfg) => cfg && cfg.agent) || (appState.presets || []).length > 0;
+    const hasSaveableTargets = Object.values(effectiveTargets).some((cfg) => cfg && cfg.agent) || (appState.presets || []).length > 0;
     const canWrite = local || (host.writable && host.online);
     const switchVerb = local ? t('切换', 'Switch') : t('远程切换', 'Send');
     const switchIdleLabel = local
@@ -2627,7 +2753,7 @@ dialog::backdrop {
     const rowsHtml = visibleBots.map((bot) => {
       const name = bot.name;
       const curCfg = bot.current;
-      const targetCfg = draft[name] || null;
+      const targetCfg = effectiveTargets[name] || null;
       const isMod = modifiedNames.has(name);
       const isSel = selected.includes(name);
       const tk = bot.todayTokens;
@@ -2883,8 +3009,7 @@ dialog::backdrop {
     } else if (activePop.kind === 'presets') {
       cls += 'menu';
       const presets = appState.presets || [];
-      const draft = getDraft();
-      const matched = findMatchingPreset(draft);
+      const matched = findMatchingPreset(getEffectiveTargetMap());
       if (!presets.length) {
         inner = `<div class="menuEmpty">${esc(t('尚未保存方案，点击「存为方案」创建', 'No saved presets yet. Click "Save preset" to create one.'))}</div>`;
       } else {
@@ -3207,11 +3332,11 @@ dialog::backdrop {
       </div>`;
     } else if (activeModal.kind === 'save') {
       title = t('存为方案', 'Save preset');
-      const draft = getDraft();
-      const mix = summarizeMix(draft);
+      const effectiveTargets = getEffectiveTargetMap();
+      const mix = summarizeMix(effectiveTargets);
       const trimmed = presetNameDraft.trim();
       const dup = (appState.presets || []).find((p) => p.name.toLowerCase() === trimmed.toLowerCase());
-      const hasEntries = Object.values(draft).some((cfg) => cfg && cfg.agent);
+      const hasEntries = Object.values(effectiveTargets).some((cfg) => cfg && cfg.agent);
       const presets = appState.presets || [];
 
       bodyHtml = `<form id="savePresetForm">
@@ -3234,7 +3359,7 @@ dialog::backdrop {
       const local = isLocalHost();
       const remoteReadable = hasReadableRemoteBots();
       const modified = getModifiedBots();
-      const draft = getDraft();
+      const explicit = getExplicitDraft();
       const overriddenBots = local
         ? modified.filter((bot) => bot.automationOverrides && bot.automationOverrides.count > 0)
         : [];
@@ -3251,16 +3376,20 @@ dialog::backdrop {
         ))}</span></div>` : ''}
         <div class="review">
           ${modified.map((bot) => {
-            const target = draft[bot.name];
+            const target = explicit[bot.name];
             const showBefore = isBotConfigReadable(bot, local);
             const beforeEff = showBefore ? getEffortMeta(bot.current.effort, getModelEfforts(bot.current)) : null;
             const targetEff = getEffortMeta(target.effort, getModelEfforts(target));
             return `<div class="change">
-              <b>${esc(bot.name)}</b>
-              ${local && bot.automationOverrides && bot.automationOverrides.count > 0 ? renderAutomationOverrideBadge(bot.automationOverrides) : ''}
-              ${showBefore ? `<span title="${esc(formatConfigSummary(bot.current))}">${engineLogoHtml(bot.current.agent, 15)}${esc(compactModelLabel(bot.current))} · ${esc(beforeEff.label)}</span>` : ''}
-              ${svgIcon('arrowRight', 13)}
-              <strong title="${esc(formatConfigSummary(target))}">${engineLogoHtml(target.agent, 15)}${esc(compactModelLabel(target))} · ${esc(targetEff.label)}</strong>
+              <div class="changeHead">
+                <b title="${esc(bot.name)}">${esc(bot.name)}</b>
+                ${local && bot.automationOverrides && bot.automationOverrides.count > 0 ? renderAutomationOverrideBadge(bot.automationOverrides) : ''}
+              </div>
+              <div class="changeFlow">
+                ${showBefore ? `<span class="changeFrom" title="${esc(formatConfigSummary(bot.current))}">${engineLogoHtml(bot.current.agent, 15)}<span>${esc(compactModelLabel(bot.current))} · ${esc(beforeEff.label)}</span></span>` : ''}
+                ${svgIcon('arrowRight', 13, 'changeArrow')}
+                <strong class="changeTo" title="${esc(formatConfigSummary(target))}">${engineLogoHtml(target.agent, 15)}<span>${esc(compactModelLabel(target))} · ${esc(targetEff.label)}</span></strong>
+              </div>
             </div>`;
           }).join('')}
         </div>
@@ -3319,9 +3448,8 @@ dialog::backdrop {
   function openPickerFor(anchor, botNames) {
     cancelPeek();
     quotaTip = null;
-    const draft = getDraft();
     const firstBot = (appState.bots || []).find((b) => b.name === botNames[0]);
-    const seedCfg = draft[botNames[0]] || (firstBot && firstBot.lastApplied) || (firstBot && firstBot.current) || null;
+    const seedCfg = getEffectiveTarget(firstBot) || (firstBot && firstBot.lastApplied) || null;
     const engines = appState.engines || [];
     const usableEngine = engines.find((e) => e.models && e.models.length > 0) || engines[0] || null;
 
@@ -3475,12 +3603,11 @@ dialog::backdrop {
       const pid = btn.getAttribute('data-preset-id');
       const preset = (appState.presets || []).find((p) => p.id === pid);
       if (preset) {
-        const draft = getDraft();
         let skipped = 0;
         for (const bot of appState.bots || []) {
-          const entry = preset.entries && preset.entries[bot.name];
+          const entry = getOwnProp(preset.entries, bot.name);
           if (entry && entry.agent) {
-            draft[bot.name] = cloneCfg(entry);
+            setExplicitEdit(bot.name, entry);
           } else {
             skipped += 1;
           }
@@ -3536,15 +3663,8 @@ dialog::backdrop {
     }
 
     if (action === 'reset-all') {
-      const draft = getDraft();
-      const local = isLocalHost();
-      for (const bot of appState.bots || []) {
-        if (isBotConfigReadable(bot, local)) {
-          draft[bot.name] = cloneCfg(bot.current);
-        } else {
-          delete draft[bot.name];
-        }
-      }
+      explicitDraftByHost[hostId()] = Object.create(null);
+      pendingCountByHost[hostId()] = 0;
       setSelected([]);
       setFilter('all');
       setQuery('');
@@ -3555,13 +3675,7 @@ dialog::backdrop {
 
     if (action === 'reset-row') {
       const botName = btn.getAttribute('data-bot');
-      const draft = getDraft();
-      const bot = (appState.bots || []).find((b) => b.name === botName);
-      if (bot && isBotConfigReadable(bot, isLocalHost())) {
-        draft[botName] = cloneCfg(bot.current);
-      } else {
-        delete draft[botName];
-      }
+      setExplicitEdit(botName, null);
       renderApp();
       return;
     }
@@ -3684,14 +3798,13 @@ dialog::backdrop {
     }
 
     if (action === 'picker-confirm' && activePop && activePop.kind === 'picker' && pickerState) {
-      const draft = getDraft();
       const picked = cloneCfg({
         agent: pickerState.agent,
         model: pickerState.model,
         effort: pickerState.effort
       });
       for (const name of activePop.botNames) {
-        draft[name] = cloneCfg(picked);
+        setExplicitEdit(name, picked);
       }
       setSelected([]);
       closeOverlays();
