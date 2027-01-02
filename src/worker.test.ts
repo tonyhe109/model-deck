@@ -3675,3 +3675,121 @@ test('remote host offline transition preserves uncommitted explicit drafts, bloc
   })
   assert.equal(machine.hostHasPendingChanges('env:remote-b'), true)
 })
+
+test('mid-apply offline safety rejects offline remote hosts fast and preserves ok:false skipped drafts in panel', async () => {
+  // 1. Worker applyChanges fails fast with host_offline and zero setBotConfig writes when remote host is offline
+  const localHost: HostSummary = {
+    id: LOCAL_HOST_ID,
+    label: 'Local-Mac',
+    kind: 'local',
+    environmentSelector: null,
+    source: 'local',
+    botCount: 1,
+    online: true,
+    writable: true
+  }
+  const offlineRemoteHost: HostSummary = {
+    id: 'env:offline-node',
+    label: 'Offline Node',
+    kind: 'remote',
+    environmentSelector: 'offline-node',
+    source: 'environment',
+    botCount: 0,
+    online: false,
+    writable: true
+  }
+  let writeCalls = 0
+  const backend: OrcaBackend = {
+    async listBots() {
+      return { bots: createSampleBots().slice(0, 1), warnings: [] }
+    },
+    async listHosts() {
+      return {
+        hosts: [localHost, offlineRemoteHost],
+        localBots: createSampleBots().slice(0, 1),
+        remoteBotsByHost: { 'env:offline-node': [] },
+        warnings: []
+      }
+    },
+    async listCatalog() {
+      return { engines: createSampleCatalog(), warnings: [] }
+    },
+    async listUsage() {
+      return { usage: {}, warnings: [] }
+    },
+    async setBotConfig() {
+      writeCalls += 1
+    },
+    async openBotHome() {
+      return { opened: true, mode: 'new_window' }
+    },
+    async openPanel() {}
+  }
+
+  const host = mockHost({ capabilities: ['storage:own', 'notifications:show'] })
+  const worker = await mountWorker(
+    { default: (orca) => activateWithBackend(orca, backend) },
+    { host }
+  )
+
+  await assert.rejects(
+    () =>
+      worker.request('switcher.applyChanges', {
+        hostId: 'env:offline-node',
+        locale: 'en-US',
+        changes: {
+          'remote-bot': { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' }
+        }
+      }),
+    (err: unknown) => (err as { code?: string })?.code === 'host_offline'
+  )
+  assert.equal(writeCalls, 0)
+  await worker.deactivate()
+
+  // 2. Panel executeApplyChanges preserves `ok: false, skipped: true` drafts while clearing `ok: true` (including `ok: true, skipped: true`)
+  const state = {
+    activeHostId: 'env:remote-c',
+    activeHost: { id: 'env:remote-c', kind: 'remote', label: 'Remote C', writable: true, online: true },
+    bots: [
+      { id: 'c1', name: 'bot-applied', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, configReadable: true },
+      { id: 'c2', name: 'bot-unchanged', current: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, configReadable: true },
+      { id: 'c3', name: 'bot-missing', current: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' }, configReadable: true }
+    ],
+    presets: []
+  }
+  const machine = loadPanelDraftMachine({
+    orca: {
+      plugin: {
+        request() {
+          return Promise.resolve({
+            summary: {
+              total: 3,
+              succeeded: 1,
+              failed: 0,
+              skipped: 2,
+              hostId: 'env:remote-c',
+              results: [
+                { botName: 'bot-applied', ok: true },
+                { botName: 'bot-unchanged', ok: true, skipped: true },
+                { botName: 'bot-missing', ok: false, skipped: true, error: 'Bot not found' }
+              ]
+            },
+            state
+          })
+        }
+      }
+    }
+  })
+
+  machine.applyIncomingState(state, false)
+  machine.setExplicitEdit('bot-applied', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'ultra' })
+  machine.setExplicitEdit('bot-unchanged', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' })
+  machine.setExplicitEdit('bot-missing', { agent: 'codex', model: 'gpt-6.3-astra', effort: 'persistent' })
+  await machine.executeApplyChanges()
+
+  assert.deepEqual(machine.getModifiedBots().map((b) => b.name), ['bot-missing'])
+
+  // 3. Confirm modal disables confirm-apply button when !canWrite
+  const html = readFileSync(join(process.cwd(), 'panel', 'index.html'), 'utf8')
+  assert.match(html, /data-action="confirm-apply"\s+\$\{applying \|\| !canWrite \? 'disabled' : ''\}/)
+})

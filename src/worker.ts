@@ -653,6 +653,10 @@ export function activateWithBackend(orca: OrcaWorkerApi, backend: OrcaBackend): 
       throw makeCodedError('invalid_params', s.errRemoteHostReadOnly(targetHost.label))
     }
 
+    if (targetHost.kind === 'remote' && !targetHost.online) {
+      throw makeCodedError('host_offline', s.errRemoteHostOffline(targetHost.label))
+    }
+
     const currentBots =
       targetHost.kind === 'local'
         ? hostsBundle.localBots

@@ -2305,12 +2305,12 @@ dialog::backdrop {
           ? res.summary.hostId.trim()
           : requestedHostId;
 
-      // Only clear succeeded/skipped drafts on the actual applied host; never wipe another host on fallback
+      // Only clear succeeded drafts (`ok: true`) on the actual applied host; preserve `ok: false` (including skipped/not-found)
       if (appliedHostId === requestedHostId) {
         if (res && res.summary && Array.isArray(res.summary.results)) {
           const curExplicit = getExplicitDraft(appliedHostId);
           for (const item of res.summary.results) {
-            if (item.ok || item.skipped) delete curExplicit[item.botName];
+            if (item.ok) delete curExplicit[item.botName];
           }
           pendingCountByHost[appliedHostId] = Object.keys(curExplicit).length;
         } else if (res && res.state && (res.state.activeHostId || LOCAL_HOST_ID) === requestedHostId) {
@@ -3405,6 +3405,7 @@ dialog::backdrop {
     } else if (activeModal.kind === 'apply') {
       title = t('确认切换', 'Review switch');
       const local = isLocalHost();
+      const canWrite = local || Boolean(appState.activeHost && appState.activeHost.writable && appState.activeHost.online);
       const remoteReadable = hasReadableRemoteBots();
       const modified = getModifiedBots();
       const explicit = getExplicitDraft();
@@ -3443,7 +3444,7 @@ dialog::backdrop {
         </div>
         <div class="actions">
           <button type="button" data-action="close-modal" ${applying ? 'disabled' : ''}>${esc(t('取消', 'Cancel'))}</button>
-          <button type="button" class="primary" data-action="confirm-apply" ${applying ? 'disabled' : ''}>
+          <button type="button" class="primary" data-action="confirm-apply" ${applying || !canWrite ? 'disabled' : ''}>
             ${applying ? esc(t('执行中…', 'Applying…')) : esc(local ? t('确认切换', 'Confirm switch') : t('确认发送', 'Confirm send'))}
           </button>
         </div>`;
